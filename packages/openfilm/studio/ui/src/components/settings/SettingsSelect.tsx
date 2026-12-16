@@ -8,13 +8,15 @@ import { Popover } from '@/components/Popover';
 
 type Option<T extends string> = { value: T; label: string; icon?: React.ReactNode };
 
-export function SettingsSelect<T extends string>({ label, value, options, onChange, width }: {
+export function SettingsSelect<T extends string>({ label, value, options, onChange, width, layer = 10060 }: {
   label: string;
   value: T;
   options: Option<T>[];
   onChange: (value: T) => void;
   /** a fixed width (a form field); without one the trigger is as wide as what it shows */
   width?: number;
+  /** the popover's stacking level; a dialog's own selects pass one above its dialog */
+  layer?: number;
 }) {
   const [open, setOpen] = React.useState(false);
   const list = React.useRef<HTMLDivElement>(null);
@@ -52,7 +54,7 @@ export function SettingsSelect<T extends string>({ label, value, options, onChan
       onOpenChange={setOpen}
       placement="auto"
       align="end"
-      layer={10060}
+      layer={layer}
       trigger={(
         <button type="button" aria-label={`${label}: ${selected.label}`} aria-haspopup="listbox" aria-expanded={open}
           style={width ? { width } : undefined}

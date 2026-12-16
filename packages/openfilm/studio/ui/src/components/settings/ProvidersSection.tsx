@@ -53,7 +53,7 @@ export function ServicesBar({ hook, onOpen, local }: { hook: ProvidersHook; onOp
   /* OpenFilm's own first, then the others */
   const own = rows.find((p) => p.id === 'openfilm');
   /* Local services and ComfyUI, on the person's own computer, have chips of their own (`local`) */
-  const order = providerOrder(rows.filter((p) => p !== own && p.id !== 'local' && p.id !== 'comfyui'));
+  const order = providerOrder(rows.filter((p) => p !== own && p.id !== 'local' && p.id !== 'comfyui' && p.id !== 'audio-cpp' && p.id !== 'pexels-proxy'));
   const [all, setAll] = React.useState(false);
   const chip = (p: OwnProvider) => (
     <button key={p.id} type="button" onClick={() => onOpen(p.id)}
@@ -85,6 +85,9 @@ export function ServicesBar({ hook, onOpen, local }: { hook: ProvidersHook; onOp
     </div>
   );
 }
+
+/** The layer a Settings card dialog sits on; selects inside one open above it. */
+export const DIALOG_LAYER = 10070;
 
 /** A card over Settings. Esc or a click beside it closes it, not Settings; a field's own Esc closes only that field. */
 export function Card({ label, onClose, children }: { label: string; onClose: () => void; children: React.ReactNode }) {

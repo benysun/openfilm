@@ -34,6 +34,8 @@ import { SettingsGroup, SettingsItem, SettingsPage } from './ui';
 import { CustomServices } from './CustomServices';
 import { LocalModelsChip, LocalModelsDialog } from './LocalModels';
 import { ComfyUIChip, ComfyUIDialog } from './ComfyUI';
+import { AudioCppChip, AudioCppDialog } from './AudioCpp';
+import { PexelsProxyChip, PexelsProxyDialog } from './PexelsProxy';
 import { useLocalModels } from '@/lib/local-models';
 
 /** One thing a kind of media can be made with: a provider and its model (the library's search line). */
@@ -59,7 +61,8 @@ export function ModelsSection() {
   const [card, setCard] = React.useState<string | null>(null);
   /* a model menu elsewhere asked for a service to be connected (a part of one, as Doubao Speech is Volcengine's: its card) */
   useConnectAsk((id) => setCard(groupLead(id)));
-  const shown = card === 'local' || card === 'comfyui' ? null : state?.providers.find((p) => p.id === card) ?? null;
+  const specialCard = card === 'local' || card === 'comfyui' || card === 'audio-cpp' || card === 'pexels-proxy';
+  const shown = specialCard ? null : state?.providers.find((p) => p.id === card) ?? null;
   /* a service not connected chosen in a menu: its card, to connect it (a part of one: the whole's card) */
   const connect = (provider: string) => setCard(groupLead(provider));
 
@@ -71,6 +74,8 @@ export function ModelsSection() {
             <>
               <LocalModelsChip hook={local} onOpen={() => setCard('local')} />
               <ComfyUIChip provider={state.providers.find((p) => p.id === 'comfyui')} onOpen={() => setCard('comfyui')} />
+              <AudioCppChip provider={state.providers.find((p) => p.id === 'audio-cpp')} onOpen={() => setCard('audio-cpp')} />
+              <PexelsProxyChip provider={state.providers.find((p) => p.id === 'pexels-proxy')} onOpen={() => setCard('pexels-proxy')} />
             </>
           )} />
           <SettingsGroup title={t('settings.models.defaults')}>
@@ -84,6 +89,8 @@ export function ModelsSection() {
       {shown ? <ProviderDialog provider={shown} hook={hook} onClose={() => setCard(null)} /> : null}
       {card === 'local' ? <LocalModelsDialog hook={local} onClose={() => setCard(null)} /> : null}
       {card === 'comfyui' ? <ComfyUIDialog onChanged={() => void got.reload()} onClose={() => setCard(null)} /> : null}
+      {card === 'audio-cpp' ? <AudioCppDialog onChanged={() => void got.reload()} onClose={() => setCard(null)} /> : null}
+      {card === 'pexels-proxy' ? <PexelsProxyDialog onChanged={() => void got.reload()} onClose={() => setCard(null)} /> : null}
     </SettingsPage>
   );
 }

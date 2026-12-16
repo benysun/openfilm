@@ -25,6 +25,8 @@ import { appIconIn } from '../../../src/skills.mjs';
 import openfilm, { runsAt } from './openfilm.mjs';
 import local from './local.mjs';
 import comfyui, { comfyuiRoute } from './comfyui.mjs';
+import audioCpp, { audioCppRoute } from './audio-cpp.mjs';
+import pexelsProxy, { pexelsProxyRoute } from './pexels-proxy.mjs';
 import { addedProblems, addedProviders } from './added.mjs';
 import { catalogOf, defaultOf, wayOf } from './catalog.mjs';
 import { hostedProvider, programServices } from '../service-programs.mjs';
@@ -39,7 +41,7 @@ import { hostedProvider, programServices } from '../service-programs.mjs';
  * The kernel's own three: the OpenFilm account (its credits), and two that take no key and run on the person's own
  * computer: Local services, and their ComfyUI with the workflows they brought (comfyui.mjs).
  */
-const KERNEL = [openfilm, local, comfyui];
+const KERNEL = [openfilm, local, comfyui, audioCpp, pexelsProxy];
 /**
  * The plugins that bring a service (src/plugins.mjs `service`), by id: what their manifests say (its name by
  * language, what it is, its website, the service it is shown with, whether it comes with OpenFilm) before any code runs.
@@ -390,6 +392,20 @@ export async function providersRoute(req, res, parts, { openBrowser }) {
   if (parts[0] === 'comfyui' && (parts.length === 1 || parts[1] === 'workflows')) {
     return comfyuiRoute(req, res, parts.slice(1), async () => {
       await changeSettings((s) => { s.off = s.off.filter((id) => id !== comfyui.id); });
+      await freshProviders();
+    });
+  }
+  /* the person's audio.cpp: where it is and which models make each kind of audio (audio-cpp.mjs); saving reconnects it */
+  if (parts[0] === 'audio-cpp' && parts.length === 1) {
+    return audioCppRoute(req, res, parts.slice(1), async () => {
+      await changeSettings((s) => { s.off = s.off.filter((id) => id !== audioCpp.id); });
+      await freshProviders();
+    });
+  }
+  /* the person's Pexels search proxy: its address and auth header (pexels-proxy.mjs) */
+  if (parts[0] === 'pexels-proxy' && parts.length === 1) {
+    return pexelsProxyRoute(req, res, parts.slice(1), async () => {
+      await changeSettings((s) => { s.off = s.off.filter((id) => id !== pexelsProxy.id); });
       await freshProviders();
     });
   }

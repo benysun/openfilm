@@ -147,16 +147,14 @@ function writeChoices(dataDir, choices) {
 }
 
 /**
- * Whether a key may be sent to `baseUrl`: over https://, or over http:// only to this computer (localhost, 127.x.x.x,
- * ::1), where it crosses no network in the clear.
+ * Whether a key may be sent to `baseUrl`: any http:// or https:// address with a host. Plain http sends the key in
+ * the clear, so it is meant for services the person trusts (their own network).
  */
 export function keyAddress(baseUrl) {
   if (/\s/.test(baseUrl)) return false;
   let url;
   try { url = new URL(baseUrl); } catch { return false; }
-  if (url.protocol === 'https:') return true;
-  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  return url.protocol === 'http:' && (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || /^127(\.\d{1,3}){3}$/.test(host));
+  return (url.protocol === 'https:' || url.protocol === 'http:') && !!url.hostname;
 }
 
 /** One request, in the format's own shape, carrying a picture. */
@@ -609,7 +607,7 @@ export function createRoster(deps) {
       const format = BYOK_FORMATS[config?.format];
       if (!format) return { ok: false, error: 'Choose the API format.', code: 'no-format' };
       const baseUrl = String(config.baseUrl || format.baseUrl).trim().replace(/\/+$/, '');
-      if (!keyAddress(baseUrl)) return { ok: false, error: 'The address has to start with https:// (or http:// for one on this computer).', code: 'address' };
+      if (!keyAddress(baseUrl)) return { ok: false, error: 'The address has to start with http:// or https://. Plain http sends the key unencrypted: use it only on a network you trust.', code: 'address' };
       const model = String(config.model ?? '').trim();
       if (!model) return { ok: false, error: 'Name the model.', code: 'no-model' };
       const models = choices.byok?.models ?? [];

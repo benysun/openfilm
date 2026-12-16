@@ -10,7 +10,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
  * models, and the three services that are the kernel's (the OpenFilm account, and on the person's own computer Local
  * services and their ComfyUI). Every other service is a plugin's (plugins/<id>/, its plugin.json's `service`): e2e's service-plugins test holds them to the same rules.
  */
-const KERNEL = ['common.mjs', 'contract.mjs', 'door.mjs', 'signers.mjs', 'service.mjs', 'web.mjs', 'index.mjs', 'catalog.mjs', 'added.mjs', 'local.mjs', 'comfyui.mjs', 'openfilm.mjs'];
+const KERNEL = ['common.mjs', 'contract.mjs', 'door.mjs', 'signers.mjs', 'service.mjs', 'web.mjs', 'index.mjs', 'catalog.mjs', 'added.mjs', 'local.mjs', 'comfyui.mjs', 'openfilm.mjs', 'audio-cpp.mjs', 'pexels-proxy.mjs'];
 const modules = readdirSync(HERE).filter((f) => f.endsWith('.mjs') && !f.endsWith('.test.mjs'));
 /** A module's code, its comments taken out (a JSDoc `import()` or an example in a comment is no import). */
 const code = (/** @type {string} */ f) => readFileSync(join(HERE, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -26,7 +26,7 @@ test('none of the kernel\'s three services reads a key: each has a door, or need
     [/\{[^{}]*\bkey\b[^{}]*\}\s*=\s*ctx\b/, 'a key taken out of ctx'],
     [/process\.env(?:\.|\[\s*['"`])[A-Z0-9_]*(?:KEY|TOKEN|SECRET)\b/, 'a key read from the environment'],
   ];
-  for (const f of ['openfilm.mjs', 'local.mjs', 'comfyui.mjs']) {
+  for (const f of ['openfilm.mjs', 'local.mjs', 'comfyui.mjs', 'audio-cpp.mjs', 'pexels-proxy.mjs']) {
     for (const [pattern, what] of READS) assert.doesNotMatch(code(f), /** @type {RegExp} */ (pattern), `${f} reads ${what}`);
   }
 });

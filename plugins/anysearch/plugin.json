@@ -1,0 +1,64 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "anysearch",
+  "description": "Web search and page reading for agents. It works without a key; a key lifts its limits.",
+  "author": {
+    "name": "OpenFilm",
+    "url": "https://openfilm.dev"
+  },
+  "homepage": "https://openfilm.dev",
+  "repository": "https://github.com/openfilm/openfilm/tree/main/plugins/anysearch",
+  "license": "MIT",
+  "extensions": {
+    "dev.openfilm": {
+      "order": 119,
+      "title": {
+        "en": "AnySearch",
+        "zh-CN": "AnySearch",
+        "ja": "AnySearch",
+        "ko": "AnySearch",
+        "es": "AnySearch"
+      },
+      "summary": {
+        "en": "Web search and page reading for agents. It works without a key; a key lifts its limits.",
+        "zh-CN": "为 Agent 提供网页搜索和网页读取。无需 key 也能使用；配置 key 可提升额度。",
+        "ja": "AI エージェント向けのウェブ検索とページ読み取り。キーなしでも使えます。キーを設定すると上限が上がります。",
+        "ko": "AI 에이전트를 위한 웹 검색 및 페이지 읽기. 키 없이도 사용할 수 있으며, 키를 설정하면 한도가 높아집니다.",
+        "es": "Búsqueda web y lectura de páginas para agentes. Funciona sin clave; una clave amplía sus límites."
+      },
+      "about": "AnySearch, with the person's own key",
+      "on": false,
+      "service": {
+        "name": "AnySearch",
+        "verbs": [
+          "web-search",
+          "web-fetch"
+        ],
+        "models": {
+          "web-search": [
+            {
+              "id": "search",
+              "name": "Search"
+            }
+          ]
+        },
+        "key": {
+          "env": "ANYSEARCH_API_KEY",
+          "hosts": [
+            "api.anysearch.com"
+          ],
+          "urls": [
+            "OPENFILM_ANYSEARCH_URL"
+          ]
+        },
+        "keyless": true,
+        "links": {
+          "keys": "https://www.anysearch.com/",
+          "billing": "https://www.anysearch.com/",
+          "pricing": "https://www.anysearch.com/"
+        },
+        "site": "anysearch.com"
+      }
+    }
+  }
+}

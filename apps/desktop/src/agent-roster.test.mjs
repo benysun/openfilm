@@ -242,17 +242,19 @@ test('an address that answers with a web page is said so, not shown as its HTML,
   assert.equal(readChoices(dir).byok, null, 'nothing kept');
 });
 
-test('a key goes over https://, or over http:// only to this computer; another http:// address is refused before any request', async () => {
-  for (const ok of ['https://api.example.com/v1', 'http://localhost:11434/v1', 'http://127.0.0.1:1234', 'http://[::1]:8080/v1', 'http://models.localhost/v1']) {
+test('a key goes over https:// or http:// to any host; other schemes and malformed addresses are refused before any request', async () => {
+  for (const ok of ['https://api.example.com/v1', 'http://example.com/v1', 'http://192.168.1.20:11434/v1', 'http://localhost:11434/v1', 'http://127.0.0.1:1234', 'http://[::1]:8080/v1', 'http://models.localhost/v1']) {
     assert.equal(keyAddress(ok), true, ok);
   }
-  for (const no of ['http://example.com/v1', 'http://192.168.1.20:11434/v1', 'http://localhost.example.com', 'ftp://127.0.0.1', 'https://api.example.com/v 1', 'api.example.com']) {
+  for (const no of ['ftp://127.0.0.1', 'file:///etc/passwd', 'https://api.example.com/v 1', 'api.example.com', 'http://', '']) {
     assert.equal(keyAddress(no), false, no);
   }
   let asked = 0;
   const r = roster(mkdtempSync(join(tmpdir(), 'of-roster-')), async () => { asked++; return new Response('{}', { status: 200 }); });
-  assert.match((await r.saveOwnModel({ format: 'responses', baseUrl: 'http://example.com/v1', model: 'test', key: 'x' })).error, /https:\/\//);
-  assert.equal(asked, 0, 'the key was not sent');
+  assert.match((await r.saveOwnModel({ format: 'responses', baseUrl: 'ftp://example.com/v1', model: 'test', key: 'x' })).error, /http:\/\/ or https:\/\//);
+  assert.equal(asked, 0, 'the key was not sent to a refused address');
+  await r.saveOwnModel({ format: 'responses', baseUrl: 'http://example.com/v1', model: 'test', key: 'x' });
+  assert.equal(asked, 1, 'the key was sent to the http address');
 });
 
 test('the app\'s own words for a model not set up come with a code and what they name, for Settings to say in the person\'s language; the service\'s own words with none', async () => {
@@ -274,7 +276,7 @@ test('the app\'s own words for a model not set up come with a code and what they
     return rest;
   };
   assert.deepEqual(await said({ format: 'soap' }), { code: 'no-format' });
-  assert.deepEqual(await said({ baseUrl: 'http://example.com/v1' }), { code: 'address' });
+  assert.deepEqual(await said({ baseUrl: 'ftp://example.com/v1' }), { code: 'address' });
   assert.deepEqual(await said({ model: ' ' }), { code: 'no-model' });
   assert.deepEqual(await said({ id: 'gone' }), { code: 'model-gone' });
   assert.deepEqual(await said({ key: '' }), { code: 'no-key' });
