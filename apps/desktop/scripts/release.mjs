@@ -95,12 +95,14 @@ export const FEED = updates ? `${updates}/${targetPlatform}/${arch}` : null;
 const NOTARY_PROFILE = process.env.OPENFILM_NOTARY_PROFILE || 'openfilm-notary';
 
 const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: 'inherit', ...opts });
-/* execFile cannot start the .cmd shims on Windows. Invoke the package managers' JavaScript entry points there. */
+/* execFile cannot start the .cmd shims on Windows. Invoke package managers' JavaScript entry points there, and run
+   standalone executables (pnpm's @pnpm/exe gives npm_execpath as pnpm.exe) directly. */
 const packageManager = (cmd, args, opts) => {
   if (process.platform !== 'win32') return execFileSync(cmd, args, opts);
   const cli = cmd === 'npm' ? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js') : process.env.npm_execpath;
   if (!cli || !existsSync(cli)) throw new Error(`Cannot find the ${cmd} CLI. Run the release via pnpm with Node.js and npm installed.`);
-  return execFileSync(process.execPath, [cli, ...args], opts);
+  if (/\.[cm]?js$/i.test(cli)) return execFileSync(process.execPath, [cli, ...args], opts);
+  return execFileSync(cli, args, { ...opts, shell: /\.(?:cmd|bat)$/i.test(cli) });
 };
 const pkg = JSON.parse(readFileSync(join(desktop, 'package.json'), 'utf8'));
 
@@ -409,12 +411,18 @@ function requireListedProgramFiles(context) {
  * 7-Zip's technical listing (`l -slt`) of the package a Windows installer holds (build/installer.nsh unpacks it from
  * `$OpenFilmStage\app.7z`), taken out of the installer with electron-builder's own 7-Zip: electron-builder deletes the
  * package it made once the installer is built.
+ *
+ * electron-builder's `7za` cannot read NSIS, but installer.nsh stores app.7z uncompressed (`SetCompress off`), so 7-Zip
+ * finds that embedded 7z archive directly and its listing is already the package's listing. A 7-Zip that reads NSIS
+ * instead lists app.7z as a member of the installer, which is then extracted.
  * @param {string} setup @returns {Promise<string>}
  */
 async function installerPackageListing(setup) {
   const program = await createRequire(require.resolve('electron-builder'))('app-builder-lib/out/toolsets/7zip').getPath7za();
   const read = (/** @type {string[]} */ args) => execFileSync(program, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-  const inside = [...read(['l', '-slt', setup]).matchAll(/^Path = (.*\.7z)\r?$/gm)].map((m) => m[1]);
+  const listing = read(['l', '-slt', setup]);
+  if (/^Type = 7z\r?$/m.test(listing)) return listing;
+  const inside = [...listing.matchAll(/^Path = (.*\.7z)\r?$/gm)].map((m) => m[1]);
   if (inside.length !== 1) throw new Error(`${setup} holds ${inside.length} packages (.7z) where it was built with one`);
   const at = join(work, 'installer-package');
   rmSync(at, { recursive: true, force: true });
