@@ -2,13 +2,14 @@
  * A film of the Community, as every place lists one (the Community's first page, Films, a maker's page, what a search
  * finds): its picture 16:9 with its length in the corner, playing its preview without sound while pointed at (one that
  * has none grows a little), then its name in at most two lines, whose it is (not on its maker's own page), its sort,
- * and how many like it (none said while nobody does). River twice chose this card over one laid out as YouTube's
+ * its play count and likes. River twice chose this card over one laid out as YouTube's
  * (2026-12-05 and 2026-12-06: the new card was worse than the old; bring the old one back). Also its row in the column beside a
  * film (`FilmRow`), as YouTube's: its name, whose, how often played and when.
  */
 import * as React from 'react';
-import { Clapperboard, Heart, VolumeX } from 'lucide-react';
+import { Clapperboard, Heart, Play, VolumeX } from 'lucide-react';
 import { useLanguage, useT } from '@/i18n';
+import { publicationDay } from '@/lib/community-date';
 import { byOpenFilm, makerName } from '@/lib/library';
 import { commentsApi, useSocial } from '@/lib/community-social';
 import { usePublicMaker } from '@/lib/community-profiles';
@@ -16,7 +17,6 @@ import { wordIn } from '@/lib/community-words';
 import { openExample } from '@/lib/plugins-window';
 import { filmEntry, lengthOf, readFilmReadme, spokenMark, spokenName, useFilmKind, type FilmExample } from '@/lib/film-pages';
 import { preconnect, warmStream } from '@/lib/film-stream';
-import { ago } from './CommunitySocial';
 import { MakerMark } from './CommunityHome';
 import { MakerPicture, compactCount } from './WorkPage';
 import { CardPicture } from './CardPicture';
@@ -33,18 +33,26 @@ function FilmBy({ owner, size = 18 }: { owner: string; size?: number }) {
   );
 }
 
-/** How many like it, its heart filled when the person does; nothing while nobody does. */
-function Likes({ film }: { film: FilmExample }) {
+/** The play count and likes share the film page's live numbers. Keep the full counts on hover. */
+function FilmCounts({ film }: { film: FilmExample }) {
   const t = useT();
   const language = useLanguage();
   const social = useSocial();
   const entry = filmEntry(film);
-  const likes = entry ? social.counts[entry]?.likes ?? 0 : 0;
-  if (!likes) return null;
+  const counts = entry ? social.counts[entry] : undefined;
+  const likes = counts?.likes ?? 0;
+  const plays = counts?.views;
+  if (plays == null && !likes) return null;
   const liked = entry ? social.liked.has(entry) : false;
+  const label = plays != null ? t('film.viewCount').replace('{n}', plays.toLocaleString(language)) : undefined;
   return (
-    <span className={styles.likes} data-on={liked || undefined} title={t('communityHome.statLikesTip').replace('{n}', likes.toLocaleString(language))}>
-      <Heart size={12.5} strokeWidth={2} fill={liked ? 'currentColor' : 'none'} aria-hidden />{compactCount(likes, language)}
+    <span className={styles.counts}>
+      {plays != null ? <span className={styles.count} data-film-views="" title={label} aria-label={label} role="img">
+        <Play size={12.5} strokeWidth={2} aria-hidden />{compactCount(plays, language)}
+      </span> : null}
+      {likes ? <span className={styles.count} data-on={liked || undefined} title={t('communityHome.statLikesTip').replace('{n}', likes.toLocaleString(language))}>
+        <Heart size={12.5} strokeWidth={2} fill={liked ? 'currentColor' : 'none'} aria-hidden />{compactCount(likes, language)}
+      </span> : null}
     </span>
   );
 }
@@ -54,18 +62,15 @@ export function makerShown(owner: string, displayName: string | undefined): stri
   return displayName || (byOpenFilm(owner) ? 'OpenFilm' : makerName(owner));
 }
 
-/**
- * How many times it was played and how long ago it was listed, as YouTube says it beside a video ("1.2万次观看 · 3天前");
- * its sort when neither is known.
- */
+/** Show the publication date first in the narrow sidebar, then plays. Fall back to the film's category. */
 function useSeen(film: FilmExample): string[] {
   const t = useT();
   const language = useLanguage();
   const social = useSocial();
   const kind = useFilmKind()(film.category);
   const entry = filmEntry(film);
-  const views = entry ? social.counts[entry]?.views ?? 0 : 0;
-  const said = [views ? t('film.viewCount').replace('{n}', compactCount(views, language)) : null, film.at ? ago(film.at, language) : null].filter((w): w is string => Boolean(w));
+  const views = entry ? social.counts[entry]?.views : undefined;
+  const said = [publicationDay(film.at, language), views != null ? t('film.viewCount').replace('{n}', compactCount(views, language)) : null].filter((w): w is string => Boolean(w));
   return said.length ? said : kind ? [kind] : [];
 }
 
@@ -120,7 +125,10 @@ function readAhead(film: FilmExample, language: string) {
   if (entry) commentsApi.readAhead(entry);
   preconnect(film.playback?.master);
   window.clearTimeout(resting);
-  resting = window.setTimeout(() => { void readFilmReadme(film.id, language).catch(() => {}); warmStream(film.playback?.master); }, 120);
+  resting = window.setTimeout(() => {
+    if (!film.videoOnly) void readFilmReadme(film.id, language).catch(() => {});
+    warmStream(film.playback?.master);
+  }, 120);
 }
 /* the pointer gone, or the film opened: what was to be read once it rested is not (its page asks for what it needs,
    and a preview read now would share the connection with the film's start) */
@@ -141,7 +149,7 @@ export function FilmCard({ film, own = false }: { film: FilmExample; own?: boole
       <span className={styles.meta}>
         {owner ? <FilmBy owner={owner} /> : null}
         {kind ? <>{owner ? <span className={styles.dot} aria-hidden>·</span> : null}<span className={styles.kind}>{kind}</span></> : null}
-        <Likes film={film} />
+        <FilmCounts film={film} />
       </span>
     </button>
   );

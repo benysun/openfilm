@@ -71,7 +71,9 @@ import {
 import {
   COVER_FRAME_W, CoverError, HttpError, exportsRoot, forgetProject, keepAside, listProjects, openProject, projectById, readCover, reveal, servable, setCover, trashFile,
 } from 'openfilm/plugin-server';
+import { cutoutRequest, stopTracking } from './server/cutout.mjs';
 import { recentExports, rememberExport } from './server/export-history.mjs';
+import { reviewPreview } from './server/review-preview.mjs';
 import { noteExported } from './server/exported.mjs';
 import { exportVolumeSpace } from './server/export-volume.mjs';
 import { readMarkers, writeMarkers } from './markers.mjs';
@@ -294,6 +296,7 @@ export const pages = FILM_PAGES;
 
 /** Studio stops: a running export stops (its half-made files go first), and the preview's renders and the pages drawn for frames. */
 export async function close() {
+  stopTracking();
   const exporting = exportQueue?.stopAll();
   for (const project of await listProjects().catch(() => [])) cancelPreviews(project.path);
   await closePageFrames();
@@ -609,6 +612,13 @@ export default (studio) => {
       }
       return { project: null };
     },
+    /* Only a verified local export or a submission that kept the listed video. */
+    'GET /community/preview': async ({ url }) => {
+      const source = await reviewPreview(url.searchParams.get('film') ?? '', url.searchParams.get('submission') ?? '', projectById);
+      if (!source || source === 'listed') return { source };
+      const folder = await studio.folderOf(await studio.project(source.project));
+      return { source: `${folder}${encodeURIComponent(source.name)}?of-original=1&v=${source.sha256}` };
+    },
     /* a film the Community lists changed in its words alone, with no project (community-film.mjs startFilmEdit): its
        files, render and playback stay as listed, its poster too unless a new one is sent → { job }, followed as any share */
     'POST /community/edit': async ({ req }) => startFilmEdit(await studio.readJson(req)),
@@ -739,6 +749,12 @@ export default (studio) => {
         if (e instanceof CoverError) throw new studio.HttpError(e.status, e.message);
         throw e;
       }
+    },
+    'POST /projects/:project/cutout': async ({ req, params }) => {
+      const project = await studio.project(params.project);
+      const request = await studio.readJson(req);
+      try { return await cutoutRequest(project.path, request); }
+      catch (error) { throw new studio.HttpError(422, /** @type {Error} */ (error).message); }
     },
     /* how loud the film's sound is as mixed (derived.mjs mixLoudness): the sounds the preview plays, and how long the
        film is; what the preview turns its sound by to be heard at the loudness it is delivered at */

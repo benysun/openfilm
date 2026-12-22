@@ -32,6 +32,7 @@ import { useSocial } from '@/lib/community-social';
 import { dropCached, useCached } from '@/lib/community-cache';
 import { usePart } from '@/studio/parts';
 import { useMyName } from '@/lib/community-profiles';
+import { FilmReview } from './FilmReview';
 
 type State = 'all' | 'listed' | 'reviewing' | 'changes' | 'rejected' | 'drafts' | 'withdrawn';
 type Kind = 'all' | 'pack' | 'film' | 'tutorial' | 'workbench' | 'skill';
@@ -159,7 +160,7 @@ export function MyWorksPage({ stamp, focus, look, ownSkills, onShareSkill, onFoc
   if (focus && read === null) return <p className="py-10"><Loader2 size={16} className="animate-spin text-[var(--text-faint)]" aria-hidden /></p>;
 
   const ofKind = (w: Work) => kind === 'all' || kindOf(w) === kind;
-  const inState = (w: Work, s: State) => s === 'all' || w.state === s || (s === 'reviewing' && w.state === 'uploading');
+  const inState = (w: Work, s: State) => s === 'all' || w.state === s || (s === 'reviewing' && awaitingReview(w));
   const matches = (title: string) => !query.trim() || title.toLowerCase().includes(query.trim().toLowerCase());
   const draftsOf = (k: Kind) => drafts.filter((d) => k === 'all' || d.kind === k);
   const kindCount = (k: Kind) => works.filter((w) => k === 'all' || kindOf(w) === k).length + draftsOf(k).length;
@@ -347,6 +348,7 @@ function useAgain(work: Work, ownSkills: Array<{ uid: string; name: string; titl
 
 /** Whether a work's upload stopped before the Community had all its files, and nothing sends it any more. */
 export const stoppedOf = (w: Pick<Work, 'state' | 'pending'>): boolean => w.state === 'interrupted' || w.pending === 'interrupted';
+export const awaitingReview = (w: Work) => w.state === 'reviewing' || w.state === 'uploading' || w.pending === 'reviewing' || w.pending === 'uploading';
 
 /**
  * A work whose upload stopped (the app quit, or its share failed, and it was not begun again; River, 2026-12-11: such a
@@ -383,11 +385,13 @@ export function useGets(): (work: Work, look: WorkLook) => number | null {
   };
 }
 
-/* a work's likes and comments as its page in the Community counts them (a pack shared as its things: its pack's) */
-function useCounted(work: Work, look: WorkLook): Work {
+/* a work's plays, likes and comments as its page in the Community counts them (a pack shared as its things: its pack's) */
+function useCounted(work: Work, look: WorkLook) {
   const social = useSocial();
-  const c = look.entry ? social.counts[look.entry] : undefined;
-  return c ? { ...work, likes: c.likes ?? work.likes, comments: c.comments ?? work.comments } : work;
+  const entry = (look.entry ?? work.entry)?.toLowerCase();
+  const c = entry ? social.counts[entry] : undefined;
+  const plays = work.kind === 'film' && work.state === 'listed' ? c?.views ?? null : null;
+  return { ...work, likes: c?.likes ?? work.likes, comments: c?.comments ?? work.comments, plays };
 }
 
 /** One work in the table: its tick, its picture and name, how it stands, its versions, when, how many got it, likes and comments; what to do in its own column. */
@@ -397,6 +401,7 @@ function WorkRow({ work: given, look, when, chosen, onChoose, onOpen, onDelete, 
 }) {
   const gets = useGets()(given, look);
   const t = useT();
+  const language = useLanguage();
   const work = useCounted(given, look);
   const again = useAgain(work, ownSkills, onShareSkill, look.entry ?? null);
   const stop = useStopped(work, again);
@@ -428,6 +433,7 @@ function WorkRow({ work: given, look, when, chosen, onChoose, onOpen, onDelete, 
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[14px] font-medium text-[var(--text)]">{look.title}</span>
             <span className={`block truncate text-[12.5px] ${work.state === 'changes' ? 'text-[var(--warn)]' : 'text-[var(--text-faint)]'}`}>
+              {work.plays != null ? <span data-work-plays="">{t('film.viewCount').replace('{n}', work.plays.toLocaleString(language))} · </span> : null}
               {work.state === 'changes' && work.note ? work.note : look.meta ?? t(`works.kind_${kindOf(work)}`)}
             </span>
           </span>
@@ -617,6 +623,8 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
             <button type="button" disabled={busy} onClick={() => busyWith(stop.drop)} className={studio.ghost} data-work-drop="">{t('works.dropUpload')}</button>
           </div>
         </div>
+      ) : work.kind === 'film' && (work.state === 'reviewing' || work.pending === 'reviewing') ? (
+        <FilmReview key={work.latest} film={work.key} submission={work.latest} at={work.versions.find((v) => v.id === work.latest)?.at} title={work.title} />
       ) : work.state === 'changes' || work.pending === 'changes' ? (
         <div className={studio.changes} data-work-changes="">
           <b>{t('works.changesTitle')}</b>
@@ -642,6 +650,7 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
         {tab === 'overview' ? (
           <div className={studio.board}>
             <Metrics label={t('works.tab_overview')} items={[
+              ...(work.kind === 'film' && listed ? [{ key: 'plays', label: t('works.plays'), value: counted.plays }] : []),
               { key: 'likes', label: t('works.likes'), value: listed ? counted.likes : null },
               { key: 'comments', label: t('works.comments'), value: listed ? counted.comments : null, ...(listed && entry ? { go: () => setTab('comments') } : {}) },
               { key: 'gets', label: t('works.gets'), value: listed && gets != null ? gets : null },

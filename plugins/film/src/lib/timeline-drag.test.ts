@@ -8,6 +8,18 @@ import type { TimelineBlock } from './timeline-layout.ts';
 const open = { id: 'open', startMs: 0, endMs: 4000 };
 const slow = { id: 'slow', startMs: 5000, endMs: 8000 };
 
+test('group landing checks unsorted ranges but keeps the requested order across tracks', () => {
+  const lanes = [0, 1, 2].map((docIndex) => ({ docIndex, occupied: [] }));
+  const members = [
+    { ...slow, laneIndex: 0 }, { ...open, laneIndex: 0 },
+    { id: 'under', startMs: 0, endMs: 9000, laneIndex: 1 },
+    { id: 'gap', startMs: 4000, endMs: 5000, laneIndex: 0 },
+  ];
+  assert.deepEqual(groupLaneShift(members, lanes, 1).moves, members.map((m) => ({ id: m.id, trackIndex: m.laneIndex + 1 })));
+  members[3]!.endMs++;
+  assert.equal(groupLaneShift(members, lanes, 1).ok, false);
+});
+
 test('a trimmed edge stops at the neighbor on its track', () => {
   const fence = trimFence(open, [slow]);
   assert.deepEqual(fence, { endMs: 5000 });
@@ -164,6 +176,23 @@ test('clips that touch and move together still touch where they land', () => {
   const out = applyDrag({ id: 'a', startMs: 0, endMs: 2010 }, 'move', 497, [], 0.1, undefined, [{ id: 'b', startMs: 2010, endMs: 4000 }]);
   assert.equal(out.startMs, 500);
   assert.deepEqual(out.moves, [{ id: 'b', startMs: 2510, endMs: 4500 }]);
+});
+
+test('a whole clip snaps from either edge within 12 screen pixels at any zoom, while trims keep their finer reach', () => {
+  const clip = { id: 'a', startMs: 2000, endMs: 4000 };
+  const target = { kind: 'edge' as const, ms: 6010 };
+  for (const scale of [0.025, 0.1, 0.5]) {
+    const gap = 12 / scale;
+    const head = applyDrag(clip, 'move', target.ms - clip.startMs + gap, [target], scale);
+    assert.equal(head.startMs, target.ms);
+    const tail = applyDrag(clip, 'move', target.ms - clip.endMs - gap, [target], scale);
+    assert.equal(tail.endMs, target.ms);
+    assert.equal(tail.startMs, target.ms - 2000);
+    assert.equal(applyDrag(clip, 'move', target.ms - clip.endMs - gap - 1, [target], scale).snappedTo, null);
+    assert.equal(applyDrag(clip, 'trim-end', target.ms - clip.endMs - 9 / scale, [target], scale).snappedTo, null);
+    assert.equal(applyDrag(clip, 'trim-end', target.ms - clip.endMs - 8 / scale, [target], scale).snappedTo, target);
+    assert.equal(applyDrag(clip, 'move', target.ms - clip.endMs - gap, [], scale).snappedTo, null);
+  }
 });
 
 test('an edge snapped onto a neighbor off the frame grid lands on it', () => {

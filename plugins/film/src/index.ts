@@ -62,7 +62,16 @@ export type { FilmCaptions } from './lib/subtitles';
    each by its name */
 const film = () => pluginApi('film');
 const p = (id: string) => `projects/${encodeURIComponent(id)}`;
+export type CutoutKey = { frame: number; points: [number, number, 0 | 1][]; box?: [number, number, number, number] };
+export type CutoutSpec = { src: string; from: number; to: number; fps: number; keys: CutoutKey[] };
+export type CutoutResult = {
+  token?: string; running?: boolean; error?: string; done?: number; total?: number; backend?: string;
+  bytes?: number; received?: number; png?: string; id?: string; spec?: CutoutSpec;
+};
 export const filmApi = {
+  cutout: (id: string, request: { action: 'start' | 'preview'; spec: CutoutSpec } |
+    { action: 'status' | 'cancel'; token: string } | { action: 'read'; id: string; frame?: number }) =>
+    film().post<CutoutResult>(`${p(id)}/cutout`, request),
   film: (id: string, signal?: AbortSignal) => projectCalls.read(id, signal) as Promise<ProjectFilm>,
   /** the film changed by ops from the revision `base` (`undo`: the edit puts back an earlier one: Studio keeps the
       person's edits over an agent's writes until then); `view`: the revision of the film `base` named with these ops
@@ -172,6 +181,7 @@ export function filmOf(projectId: string): {
  */
 const communityFilm: Parts['community.film'] = {
   read: (projectId) => film().get(`${p(projectId)}/community`),
+  preview: (filmId, submission) => film().get<{ source: string | null }>(`community/preview?film=${encodeURIComponent(filmId)}&submission=${encodeURIComponent(submission)}`).then((r) => r.source),
   bound: (owner, name, all) => film().get<{ project: { id: string; name: string } | null }>(`community/bound?owner=${encodeURIComponent(owner)}&name=${encodeURIComponent(name)}${all ? '&all=1' : ''}`).then((r) => r.project),
   render: async (projectId, onProgress, signal) => {
     const made = await film().post<{ export?: { id: string } }>(`${p(projectId)}/community/render`);

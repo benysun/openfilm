@@ -79,11 +79,12 @@
  * order, with the picture, sound and subtitles on the joined clock. Choose either `range` or `ranges`.
  */
 import { execFile, spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { pipeline } from 'node:stream/promises';
 import { createInflate } from 'node:zlib';
 import { promisify } from 'node:util';
 import { verifiedWindowsBrowser, waitForHeadlessInstallation } from 'openfilm/browser';
-import { startMediaCopy } from 'openfilm/kernel/seekable';
+import { gradeDevice, startMediaCopy } from 'openfilm/kernel/seekable';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, open as openFile, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, statfs, utimes, writeFile } from 'node:fs/promises';
@@ -168,7 +169,7 @@ export { diskFull, exportsRoot };
  * @typedef {'standard' | 'high' | 'master'} Quality
  * @typedef {{ frame?: FrameId, fill?: 'contain' | 'cover', burnSubtitles?: boolean }} Framing
  * @typedef {Framing & { kind: 'video', codec?: VideoCodec, shortEdge?: number, scale?: number,
- *   fps?: number, quality?: Quality, bitrate?: number, maxrate?: number, audio?: boolean, clip?: string, preset?: string, sidecar?: 'srt' | 'vtt', sidecarTracks?: 'visible', hardware?: boolean, loudness?: number,
+ *   fps?: number, quality?: Quality, hdr?: 'hlg', bitrate?: number, maxrate?: number, audio?: boolean, clip?: string, preset?: string, sidecar?: 'srt' | 'vtt', sidecarTracks?: 'visible', hardware?: boolean, loudness?: number,
  *   samples?: number, shutter?: number, cover?: string, captions?: boolean }} VideoAsk
  * @typedef {Framing & { kind: 'gif', width?: number, fps?: number }} GifAsk
  * @typedef {{ kind: 'audio', format?: 'wav' | 'm4a' | 'mp3', mix?: boolean, stems?: boolean, loudness?: number }} AudioAsk
@@ -406,6 +407,8 @@ export async function exportCapabilities() {
     hevcEncoderChoice: process.platform === 'darwin' && have.has('hevc_videotoolbox') && have.has('libx265'),
     proresEncoderChoice: process.platform === 'darwin' && Boolean(proresChip) && have.has('prores_ks'),
     hevc: Boolean(hevc),
+    hevcHlg: gradeDevice('h264_nvenc') === 'cuda' && have.has('hevc_nvenc')
+      && await hardwareEncoder('hevc', have) === 'hevc_nvenc',
     /* Target bitrate needs a working software encoder for fallback. */
     hevcBitrate: have.has('libx265'),
     hevcAlpha: have.has('hevc_videotoolbox'),
@@ -695,6 +698,10 @@ function checked(/** @type {ExportAsk} */ ask) {
       break;
     case 'video':
       if (ask.codec !== undefined && !CODECS.includes(ask.codec)) throw new ExportError(`codec: ${CODECS.join(', ')}`);
+      if (ask.hdr !== undefined && (ask.hdr !== 'hlg' || ask.codec !== 'hevc' || ask.bitrate != null || ask.quality === 'master'
+        || ask.hardware === false || ask.cover != null || (ask.samples ?? 1) !== 1)) {
+        throw new ExportError('HLG requires hardware HEVC at standard or high quality without a cover or motion blur.');
+      }
       if (!between(ask.fps, 1, 120)) throw new ExportError('fps: 1 to 120');
       if (!between(ask.scale, 0.25, 4)) throw new ExportError('scale: 0.25 to 4');
       if (ask.samples !== undefined && (!Number.isInteger(ask.samples) || !between(ask.samples, 1, 64))) throw new ExportError('samples: 1 to 64 whole samples');
@@ -1030,13 +1037,20 @@ const below = (proc) => { try { if (proc.pid) setPriority(proc.pid, 10); } catch
 
 /**
  * ffmpeg, stopped when `signal` aborts. `input`: what it reads from its standard input.
- * @param {string[]} args @param {AbortSignal} signal @param {Buffer} [input]
+ * @param {string[]} args @param {AbortSignal} signal @param {Buffer} [input] @param {(seconds: number) => void} [onTime]
  */
-function run(args, signal, input) {
+function run(args, signal, input, onTime) {
   if (signal.aborted) return Promise.reject(new Error('cancelled'));
   return new Promise((done, fail) => {
-    const proc = spawn('ffmpeg', ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', ...args], { stdio: [input ? 'pipe' : 'ignore', 'ignore', 'pipe'], windowsHide: true });
+    const progress = onTime ? ['-nostats', '-progress', 'pipe:1'] : [];
+    const proc = spawn('ffmpeg', ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', ...progress, ...args], { stdio: [input ? 'pipe' : 'ignore', onTime ? 'pipe' : 'ignore', 'pipe'], windowsHide: true });
     below(proc);
+    if (onTime && proc.stdout) {
+      createInterface({ input: proc.stdout, crlfDelay: Infinity }).on('line', (line) => {
+        const match = /^out_time_us=(\d+)$/.exec(line);
+        if (match && !signal.aborted) onTime(Number(match[1]) / 1e6);
+      });
+    }
     let err = '';
     proc.stderr?.on('data', (d) => { err += d; });
     const kill = () => killProcess(proc);
@@ -1413,9 +1427,9 @@ function tempo(speed) {
  * speed, exactly `seconds` long). `video`: the picture's size and rate, which HEVC's bitrate follows.
  * `premultiplied`: a PNG's color multiplied by its alpha, as a 剪映 or CapCut draft's (draft-media.mjs finishDraftPicture).
  * @param {Extract<import('./nle.mjs').NleMediaJob, { kind: 'transcode' }>} make @param {string} out @param {AbortSignal} signal
- * @param {{ w: number, h: number, fps?: number }} [video] @param {boolean} [premultiplied]
+ * @param {{ w: number, h: number, fps?: number }} [video] @param {boolean} [premultiplied] @param {(seconds: number) => void} [onTime]
  */
-async function transcode(make, out, signal, video, premultiplied = false) {
+async function transcode(make, out, signal, video, premultiplied = false, onTime) {
   if (make.to === 'wav') {
     const seg = make.segment;
     /* the part is cut from the source before its speed changes, as the film's mix cuts it (after the -i, -ss and -t
@@ -1423,7 +1437,7 @@ async function transcode(make, out, signal, video, premultiplied = false) {
        so the file ends where its clip does */
     await run([...(seg ? ['-ss', String(seg.from), '-t', String(seg.to - seg.from)] : []), '-vn', '-i', make.from, '-map', '0:a:0',
       ...(seg ? ['-af', `${audioDirection(seg)},${tempo(seg.speed)},apad=whole_dur=${seg.seconds},atrim=0:${seg.seconds}`] : []),
-      '-c:a', 'pcm_s16le', '-ar', '48000', out], signal);
+      '-c:a', 'pcm_s16le', '-ar', '48000', out], signal, undefined, onTime);
     return;
   }
   const alpha = make.to !== 'prores422hq';
@@ -1437,9 +1451,9 @@ async function transcode(make, out, signal, video, premultiplied = false) {
     const tail = ['-map', '0:v:0', '-map', '0:a?', '-vf', own && premultiplied ? `${pix},${await premultiplyFilter()}` : pix, ...codec, '-c:a', 'pcm_s16le', '-ar', '48000', out];
     /* VP9's alpha is a side channel ffmpeg's own decoder drops: libvpx reads it */
     if (alpha) {
-      try { await run(['-c:v', 'libvpx-vp9', '-i', make.from, ...tail], signal); return; } catch (e) { if (signal.aborted) throw e; }
+      try { await run(['-c:v', 'libvpx-vp9', '-i', make.from, ...tail], signal, undefined, onTime); return; } catch (e) { if (signal.aborted) throw e; }
     }
-    await run([...decoding, '-i', make.from, ...tail], signal);
+    await run([...decoding, '-i', make.from, ...tail], signal, undefined, onTime);
   }, signal);
 }
 
@@ -2279,12 +2293,13 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         : encoding(codec, quality, size, fps ?? 30, have, null, false);
       /** @param {string | null} chip */
       const how = (chip) => {
+        if (ask.hdr && chip !== 'hevc_nvenc') throw new ExportError('HEVC Main 10 HLG requires NVIDIA hardware encoding.');
         if (masterHevc && !held) chip = null;
         if (masterHevc && ask.hardware === false && !appleCpu && !have.has('libx265')) {
           throw new ExportError('This computer has no usable software HEVC master encoder.');
         }
         const { encoder, format } = ask.bitrate ? targetEncoding(codec, ask.bitrate, ask.maxrate, have, chip, fps ?? 30)
-          : masterHevc && !chip ? softwareMaster() : encoding(codec, quality, size, fps ?? 30, have, chip, held);
+          : masterHevc && !chip ? softwareMaster() : encoding(codec, quality, size, fps ?? 30, have, chip, ask.hdr ? true : held);
         const pixOf = (/** @type {Record<string, unknown> & { pix?: string }} */ f) => `${squareFrame},${f.pix ?? (codec === 'h264' || codec === 'hevc' ? YUV_709('yuv420p') : codec === 'vp9' ? YUV_709('yuva420p') : 'format=yuva444p10le')}`;
         /* master on the chip: x264's or x265's master beside it, for a film whose picture the chip would not keep (a
            grain or a dither changing by a level from frame to frame, which the chip's encoder holds still: render's
@@ -2297,6 +2312,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         /* master: frames taken as PNG and footage read from copies near the file (`fine`), so nothing on the way bands */
         return { encoder, opts: { fps, verifyDolbyPicture, hardwareStallFallback, samples: ask.samples, shutter: ask.shutter, scale: place.scale, alpha, silent: ask.audio === false || codec === 'png', ...(ask.loudness != null ? { loudness: ask.loudness } : {}), format: { ...format, pix: pixOf(format) },
           skipMissingAudio: true,
+          ...(ask.hdr ? { hdr: ask.hdr, hardwareStallFallback: false } : {}),
           ...(desktopHighAac(ask, previews.has(job)) ? { desktopHighAac: true } : {}),
           ...(cpu ? { keepsChange: { ...cpu.format, pix: pixOf(cpu.format) } } : {}),
           ...(quality === 'master' ? { fine: true } : {}), ...(ask.bitrate ? { partSeconds: PART_SECONDS } : {}),
@@ -2335,6 +2351,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
             selectedRanges = rendered.ranges ?? null;
           }
         } catch (e) {
+          if (ask.hdr) throw e;
           /* the graphics chip's encoder gave up partway (a driver, a size it does not take, sessions or memory it ran out
              of): the rest of this launch encodes without it, starting with this export again. One held to a quality is
              first given its bitrate, as it was before it could be held */
@@ -3826,12 +3843,19 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       /** @type {{ browser?: import('playwright-core').Browser }} */
       const raster = {};
       try {
-        await writeNleMedia(others, signal, async (file) => {
+        await writeNleMedia(others, signal, async (file, partial) => {
           const make = file.job;
           const to = staged(file);
-          phase(job, make.kind === 'copy' || make.kind === 'stem' ? 'copying' : 'encoding');
+          // The whole source is processed, even when a draft uses only a short excerpt of it.
+          const seconds = make.kind === 'transcode' && make.segment ? make.segment.seconds : file.durationFrames / rate.fps;
+          const onTime = app && seconds > 0 ? (/** @type {number} */ time) => partial(time / seconds) : undefined;
+          phase(job, make.kind === 'copy' || make.kind === 'remux' || make.kind === 'stem' ? 'copying' : 'encoding');
           /* a clone where the disk makes one (clone.mjs): at once, and no more room taken */
           if (make.kind === 'copy') await cloneFile(make.from, to);
+          /* the first picture and every sound, as they are; subtitles and attachments stay behind. HEVC tagged hvc1,
+             the one Apple's decoders (剪映 on a Mac) read */
+          else if (make.kind === 'remux') await run(['-i', make.from, '-map', '0:v:0', '-map', '0:a?', '-c', 'copy',
+            ...(make.hevc ? ['-tag:v', 'hvc1'] : []), '-movflags', '+faststart', to], signal, undefined, onTime);
           else if (make.kind === 'draft-timed-footage') await writeDraftTimedFootage(make, to, signal, run);
           else if (make.kind === 'draft-audio-slice') await run(draftAudioSliceArgs(make, to), signal);
           else if (make.kind === 'stem') await cloneFile(/** @type {string} */ (ownerOf(file).ctx.stems.get(make.role)), to);
@@ -3853,7 +3877,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           } else if (make.kind === 'transcode') {
             const finish = process.platform === 'darwin' ? startMediaCopy('transcode', !!make.segment, copyObserver(job)) : undefined;
             try {
-              await transcode(make, to, signal, file.video, Boolean(app));
+              await transcode(make, to, signal, file.video, Boolean(app), onTime);
               finish?.('made', to);
             } catch (error) {
               finish?.(signal.aborted ? 'cancelled' : 'failed');
@@ -3863,7 +3887,8 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
             if (!app && !fcp && !otio && file.video && !make.segment) file.timecode = (await probeSource(to, false, probeSignal)).timecode;
           }
         }, (completed) => {
-          const progress = app ? (900 + Math.floor(80 * completed / others.length)) / 1000
+          // Keep sub-percent motion for progressAt even while the tray shows the same rounded number.
+          const progress = app ? (900 + 80 * completed / others.length) / 1000
             : Math.floor((0.9 + 0.08 * (completed / others.length)) * 100) / 100;
           if (process.platform !== 'win32' || progress !== job.progress) update(job, { progress });
         });

@@ -729,6 +729,58 @@ test('an editor\'s preview is up without opening a page whose time is its length
   }
 });
 
+test('a preview replaces an evicted 3D page on demand and redraws a restored one in place', { timeout: 60_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-lost-page-'));
+  writeFileSync(join(dir, 'scene.html'), `<!doctype html><canvas></canvas><script>
+    window.film = { duration: 2, frame(t) { document.body.dataset.at = String(t) } }
+  </script>`);
+  writeFileSync(join(dir, 'late.html'), `<!doctype html><script>
+    // Simulate the main thread being busy with other scenes for 11 seconds.
+    (parent.filmHost ??= {}).now = () => parent.performance.now() + 11000;
+  </script><script src="late.js"></script>`);
+  writeFileSync(join(dir, 'late.js'), 'window.film = { duration: 1, frame() {} }');
+  writeFileSync(join(dir, 'film.html'), filmHtml({ stage: { w: 320, h: 180 }, tracks: [{ clips: [
+    { id: 'a', src: 'scene.html' }, { id: 'b', at: 2, src: 'scene.html' },
+    { id: 'late', at: 8, time: [0, 1], src: 'late.html' },
+  ] }] }));
+  const site = await serve(dir);
+  const browser = await launch();
+  try {
+    const p = await browser.newPage();
+    await p.goto(`${site.url}/film.html?film-missing=skip`);
+    await p.waitForFunction(() => Boolean(window.film));
+    await p.evaluate(async () => {
+      await window.film.ready;
+      window.redraws = 0;
+      window.__filmEditor.redraw = () => { window.redraws++; };
+      await window.__filmEditor.watch(0.5);
+      window.scene = id => document.getElementById(id).contentDocument;
+      window.loss = id => scene(id).querySelector('canvas').dispatchEvent(new Event('webglcontextlost'));
+      window.original = scene('a');
+      loss('a');
+      scene('a').querySelector('canvas').dispatchEvent(new Event('webglcontextrestored'));
+      loss('b');
+    });
+    await p.waitForFunction(() => !scene('b')?.querySelector('canvas'));
+    assert.deepEqual(await p.evaluate(() => [scene('a') === original, redraws]), [true, 1]);
+    assert.equal(await p.evaluate(() => window.__filmEditor.watch(3.25)), true);
+    assert.equal(await p.evaluate(() => scene('b').body.dataset.at), '1.25');
+    await p.evaluate(() => { window.previous = scene('b'); loss('b'); });
+    await p.waitForFunction(() => redraws === 2);
+    await p.evaluate(() => window.__filmEditor.watch(3.5));
+    assert.deepEqual(await p.evaluate(() => [scene('b') !== previous, scene('b').body.dataset.at]), [true, '1.5']);
+    await p.route('**/late.js', async route => {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      await route.continue();
+    });
+    assert.equal(await p.evaluate(() => window.__filmEditor.watch(8.5)), true, 'an incoming script gets time to finish under graphics pressure');
+  } finally {
+    await browser.close();
+    await site.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 const hasFfmpeg = (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
 /** A folder with two short videos (a numbered test picture, `seconds` long at 10 fps) and a sound. */
@@ -2550,6 +2602,81 @@ test('playing, a video plays by itself on the film\'s clock, not sought frame by
   }
 });
 
+test('playing into a trimmed end never displays an earlier source frame', { skip: !hasFfmpeg && 'no ffmpeg', timeout: 60_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-roll-trim-order-'));
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=160x90:rate=60000/1001:duration=4', '-pix_fmt', 'yuv420p', '-g', '15', join(dir, 'clip.mp4')]);
+  writeFileSync(join(dir, 'film.html'), filmHtml({ stage: { w: 160, h: 90 }, tracks: [{ clips: [
+    { id: 'clip', src: 'clip.mp4', time: [1, 3] },
+  ] }] }));
+  const s = await open(dir);
+  try {
+    await s.film.page.evaluate(async () => {
+      await window.__filmEditor.watch(0);
+      const v = document.getElementById('clip');
+      const clock = window.filmHost.now;
+      const started = clock();
+      window.trimOrder = { recording: true, frames: [] };
+      const note = (_now, meta) => {
+        if (window.trimOrder.recording) window.trimOrder.frames.push({ film: (clock() - started) / 1000, media: meta.mediaTime, paused: v.paused });
+        v.requestVideoFrameCallback(note);
+      };
+      v.requestVideoFrameCallback(note);
+    });
+    await playFor(s.film, 1.96, 60000 / 1001);
+    const frames = await s.film.page.evaluate(() => {
+      window.trimOrder.recording = false;
+      document.getElementById('clip').pause();
+      return window.trimOrder.frames;
+    });
+    assert.ok(frames.length >= 60, `expected real playback, got only ${frames.length} presented frames`);
+    const period = 1001 / 60000;
+    const backwards = [];
+    for (let i = 1; i < frames.length; i++) {
+      const delta = frames[i].media - frames[i - 1].media;
+      if (frames[i].film > 1.5 && delta < -period * 0.1) backwards.push({ before: frames[i - 1], after: frames[i], deltaFrames: delta / period });
+    }
+    assert.deepEqual(backwards, [], 'forward 1x playback must not step back at the continuous-to-trimmed handoff');
+  } finally {
+    await s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const speed of [1, 0.25]) {
+  test(`a short loop at a trimmed end returns to its first picture at ${speed}×`, { skip: !hasFfmpeg && 'no ffmpeg', timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'of-roll-trim-loop-'));
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=160x90:rate=60:duration=4', '-pix_fmt', 'yuv420p', '-g', '15', join(dir, 'clip.mp4')]);
+    writeFileSync(join(dir, 'film.html'), filmHtml({ stage: { w: 160, h: 90 }, tracks: [{ clips: [
+      { id: 'clip', src: 'clip.mp4', time: [1, 3], speed },
+    ] }] }));
+    const s = await open(dir);
+    try {
+      const frames = await s.film.page.evaluate(async speed => {
+        const v = document.getElementById('clip');
+        const { watch } = window.__filmEditor;
+        // The bridge asks for the next display tick while the clock is one tick behind.
+        // Looping starts a new playback line without a stopped seek in between.
+        const ticks = speed === 1 ? [116, 117] : [475, 476, 477, 478, 479];
+        await watch(ticks[0] / 60);
+        const frames = [];
+        for (const tick of [...ticks, ...ticks]) {
+          await watch(tick / 60, { rate: 1, now: (tick - 1) / 60 });
+          if (v.seeking) await new Promise(done => v.addEventListener('seeked', done, { once: true }));
+          const frame = new VideoFrame(v);
+          frames.push(Math.round(frame.timestamp * 60 / 1e6));
+          frame.close();
+        }
+        return frames;
+      }, speed);
+      const expected = speed === 1 ? [176, 177] : [178, 179, 179, 179, 179];
+      assert.deepEqual(frames, [...expected, ...expected]);
+    } finally {
+      await s.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 test('playback skips the removed frames between two cuts of the same video', { skip: !hasFfmpeg && 'no ffmpeg', timeout: 60_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-roll-trim-'));
   execFileSync('ffmpeg', ['-v', 'error',
@@ -2734,6 +2861,42 @@ window.film = {
     for (let i = 16; i < 30; i++) assert.ok(pictures[i].equals(pictures[15]), `frame ${15 + i}, held, is frame 30's picture`);
   } finally {
     await s.close();
+  }
+});
+
+test('an advancing preview parks covered video and hands back a running source before the end', {
+  skip: !hasFfmpeg && 'no ffmpeg', timeout: 60_000,
+}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-render-handover-'));
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=5',
+    '-g', '15', '-pix_fmt', 'yuv420p', join(dir, 'source.mp4')]);
+  writeFileSync(join(dir, 'film.html'), filmHtml({ stage: { w: 320, h: 180 },
+    tracks: [{ clips: [{ id: 'shot', src: 'source.mp4', time: [0, 5] }] }] }));
+  const s = await open(dir);
+  try {
+    const result = await s.film.page.evaluate(async () => {
+      const editor = window.__filmEditor;
+      const source = document.getElementById('shot');
+      await editor.watch(.05);
+      editor.renders([{ a: 0, b: 3.5, src: 'source.mp4' }]);
+      const now = window.filmHost.now, start = now();
+      let parked = 0, warmed = 0, live = 0;
+      while (now()-start < 3900) {
+        await new Promise(done => requestAnimationFrame(done));
+        const t = .05+(now()-start)/1000;
+        await editor.watch(t, { rate: 1, now: t });
+        if (t > .5 && t < 2.5 && editor.rendering() && source.paused) parked++;
+        if (t > 3.2 && t < 3.5 && editor.rendering() && !source.paused) warmed++;
+        if (t > 3.6 && !editor.rendering() && !source.paused && Math.abs(source.currentTime-t)<.2) live++;
+      }
+      await editor.watch(1.25);
+      return { parked, warmed, live, paused: source.paused, time: source.currentTime };
+    });
+    assert.ok(result.parked && result.warmed && result.live, JSON.stringify(result));
+    assert.ok(result.paused && Math.abs(result.time-1.25)<.04, JSON.stringify(result));
+  } finally {
+    await s.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
