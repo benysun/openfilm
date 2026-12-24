@@ -827,6 +827,80 @@ test('a film of many video clips is ready without loading their pictures; a fram
   }
 });
 
+test('a frame-accurate out point touching a millisecond start shows the incoming picture at the cut', { skip: !hasFfmpeg && 'no ffmpeg', timeout: 30_000 }, async () => {
+  const dir = footage('of-touching-cuts-');
+  const cut = 32 / 30;
+  const next = { id: 'in', src: 'b.mp4', at: 1.067, time: [2, 3] };
+  const doc = { stage: { w: 320, h: 180 }, tracks: [{ clips: [
+    { id: 'out', src: 'a.mp4', time: [0, cut] }, next,
+  ] }] };
+  writeFileSync(join(dir, 'film.html'), filmHtml(doc));
+  const s = await open(dir);
+  try {
+    const visible = async (time, preview = false) => {
+      await s.film.seek(time, { preview });
+      return (await videosNow(s.film)).filter(v => v.shown && v.ready).map(v => v.id);
+    };
+    assert.deepEqual(await visible(31 / 30), ['out']);
+    assert.deepEqual(await visible(cut), ['in']);
+    assert.deepEqual(await visible(cut, true), ['in']);
+    assert.deepEqual(await visible(33 / 30), ['in']);
+    // The authored time stays intact. A deliberate gap remains blank even after a live edit.
+    assert.equal(await s.film.page.evaluate(() => window.__filmSpans().find(c => c.id === 'in').at), next.at);
+    next.at = 1.068;
+    assert.equal(await s.film.page.evaluate(v => window.__filmEditor.update(v), doc), true);
+    assert.deepEqual(await visible(cut), []);
+    next.at = 1.1;
+    assert.equal(await s.film.page.evaluate(v => window.__filmEditor.update(v), doc), true);
+    assert.deepEqual(await visible(cut), []);
+    assert.deepEqual(await visible(1.1), ['in']);
+    next.at = 1.067;
+    assert.equal(await s.film.page.evaluate(v => window.__filmEditor.update(v), doc), true);
+    assert.deepEqual(await visible(cut, true), ['in']);
+    doc.tracks[0].clips.pop();
+    doc.tracks.push({ clips: [next] });
+    assert.equal(await s.film.page.evaluate(v => window.__filmEditor.update(v), doc), true);
+    assert.deepEqual(await visible(cut), [], 'a different track cannot pull a layer forward');
+  } finally {
+    await s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a cut to a lower video track releases the upper picture at the shared timeline millisecond', { skip: !hasFfmpeg && 'no ffmpeg', timeout: 30_000 }, async () => {
+  const dir = footage('of-stacked-cut-');
+  // 00:01:08:12 at 30 fps. The last 166 frames starting at 62.867 end at 68.400333...
+  const at = 68.4;
+  const upper = { id: 'upper', src: 'a.mp4', at: 62.867, time: [0, 166 / 30] };
+  const lower = { id: 'lower', src: 'b.mp4', at, time: [0, 1] };
+  const doc = { stage: { w: 320, h: 180 }, tracks: [{ clips: [upper] }, { clips: [lower] }] };
+  writeFileSync(join(dir, 'film.html'), filmHtml(doc));
+  const s = await open(dir);
+  try {
+    const shown = async (t, preview = false) => {
+      await s.film.seek(t, { preview });
+      return (await videosNow(s.film)).filter(v => v.shown && v.ready).map(v => v.id);
+    };
+    assert.deepEqual(await shown(at - 1 / 30), ['upper']);
+    assert.deepEqual(await shown(at, true), ['lower']);
+    assert.deepEqual(await shown(at + 1 / 30), ['lower']);
+    assert.deepEqual(await shown(at), ['lower']);
+    const spans = await s.film.page.evaluate(() => window.__filmSpans());
+    assert.ok(spans[0].end > at, 'the source trim and authored end stay intact');
+    assert.equal(spans[1].at, at);
+    lower.disabled = true;
+    assert.equal(await s.film.page.evaluate(v => window.__filmEditor.update(v), doc), true);
+    assert.deepEqual(await shown(at), ['upper'], 'a disabled incoming clip cannot hide a picture');
+    delete lower.disabled;
+    upper.time = [0, 5.534];
+    assert.equal(await s.film.page.evaluate(v => window.__filmEditor.update(v), doc), true);
+    assert.deepEqual(await shown(at), ['upper', 'lower'], 'a deliberate millisecond of overlap stays intact');
+  } finally {
+    await s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('on-demand exact frames load every active layer and release previous decoders at the cut', { skip: !hasFfmpeg && 'no ffmpeg', timeout: 30_000 }, async () => {
   const dir = footage('of-active-video-');
   const film = manyCuts();
@@ -3100,6 +3174,50 @@ c2
   } finally {
     await s.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a caption background covers every wrapped line and stays narrow for short text', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-caption-wrap-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'bg.html'), page('bg', 4));
+  writeFileSync(join(dir, 'text.vtt'), `WEBVTT
+
+STYLE
+::cue { --box: #ff0; --box-pad: 2px 8px; --size: 18px; }
+
+00:00:00.000 --> 00:00:01.000 size:60%
+These words need more than one line
+
+00:00:01.000 --> 00:00:02.000 size:60%
+First line
+Second line
+
+00:00:02.000 --> 00:00:03.000 size:60%
+oneLongWordWithoutAnySpaces
+
+00:00:03.000 --> 00:00:04.000 size:60%
+Short
+`);
+  const timeline = filmHtml({ stage: { w: 320, h: 180 }, tracks: [
+    { clips: [], captions: { src: 'text.vtt' } }, { clips: [{ id: 'bg', src: 'bg.html' }] },
+  ] });
+  const { film, close } = await open(dir, { timeline });
+  t.after(() => close());
+  for (const time of [0.5, 1.5, 2.5, 3.5]) {
+    await film.seek(time);
+    const { cue, bg, words, color } = await film.page.locator('.cue-text').evaluate(el => ({
+      cue: el.parentElement.getBoundingClientRect().toJSON(),
+      bg: el.getBoundingClientRect().toJSON(),
+      words: el.querySelector('.cue-words').getBoundingClientRect().toJSON(),
+      color: getComputedStyle(el).backgroundColor,
+    }));
+    assert.equal(color, 'rgb(255, 255, 0)');
+    assert.equal(words.height > 30, time < 3, 'the first three cues wrap');
+    assert.ok(bg.top <= words.top - 2 && bg.bottom >= words.bottom + 2, 'the background covers all lines and their padding');
+    assert.ok(bg.left >= cue.left && bg.right <= cue.right, 'padding fits inside the cue width');
+    assert.equal(bg.width, words.width + 16, 'the background follows the words');
+    if (time > 3) assert.ok(bg.width < cue.width, 'short text keeps a compact background');
   }
 });
 

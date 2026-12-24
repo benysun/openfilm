@@ -21,7 +21,8 @@
  *                                this one's folder
  *   projects/<p>/timelines       the project's timelines (server/timelines.mjs), asked of it or of any of them: GET →
  *                                { timelines }; POST { name, from? } → { timelines, made }; PATCH { folder, name } or
- *                                { order }; DELETE ?folder= (to the recycle bin); POST timelines/main { folder }: made
+ *                                { order }; POST timelines/copy { sourceId, folder, name } copies from another project;
+ *                                DELETE ?folder= (to the recycle bin); POST timelines/main { folder }: made
  *                                the main one. Each with the id of the project it is opened as
  *   projects/<p>/captions, subtitles[/…]   the film's lines and their look (captions.mjs): GET captions, PUT
  *                                captions/line, GET or PUT subtitles (their look), POST subtitles/transcribe and
@@ -58,7 +59,7 @@ import { access, mkdir, readFile, readdir, rename, rmdir } from 'node:fs/promise
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import {
-  COVERS, EditError, FILM_FILE, FRAME_RATES, changeProjectFilm, clipTag, compoundOuter, configurePersonEdits, editProjectFilm, filesWritten, isPage, noteFor, noteSaid,
+  COVERS, EditError, FILM_FILE, FRAME_RATES, changeProjectFilm, clipTag, kindOf, compoundOuter, configurePersonEdits, editProjectFilm, filesWritten, isPage, noteFor, noteSaid,
   patchProjectSettings, readPartFilm, readProjectFilm, readProjectSettings, settleProjectFilm, studioWrote, writePartFilm,
 } from './lib/film-core.mjs';
 import {
@@ -77,9 +78,10 @@ import { reviewPreview } from './server/review-preview.mjs';
 import { noteExported } from './server/exported.mjs';
 import { exportVolumeSpace } from './server/export-volume.mjs';
 import { readMarkers, writeMarkers } from './markers.mjs';
+import { copyTimeline } from './server/timeline-copy.mjs';
 import { TIMELINES, TimelineError, createTimeline, deleteTimeline, listTimelines, makeMainTimeline, orderTimelines, renameTimeline, timelineEntries, timelineOuter } from './server/timelines.mjs';
 import { designedCoverFrame, retryFilmFrames } from './server/pageframes.mjs';
-import { checkFilm, remixCheckState } from './server/remix-check.mjs';
+import { checkFilm, remixCheckState, repairFilmSource } from './server/remix-check.mjs';
 
 export { history } from './history.mjs';
 export { watch } from './watch.mjs';
@@ -308,13 +310,14 @@ export async function close() {
  * What a project's page is given of its film as it opens (plugin-hooks.mjs `opened`): the film as it reads now, the
  * person's edits kept over an agent's write (film.mjs settleProjectFilm: text, rev, value, doc, problems); `filmMissing`
  * when film.html is not there (read as an empty film, see watch.mjs `film-missing`); `outer`, the project a compound
- * clip's or a cover's film is part of, which its editor goes back to. A film with clips gets its poster drawn ahead, so
- * its card in the projects list has a picture before the list first shows it.
+ * clip's or a cover's film is part of, which its editor goes back to. Only warm posters for films without video. Restoring an
+ * editor tab must not start compatibility copies before the project card is requested.
  * @param {string} root @param {{ folder: string }} context
  */
 export async function opened(root, { folder }) {
   const film = await settleProjectFilm(root);
-  if (film.doc?.tracks.some((t) => t.clips.length)) warmFilmPoster(root, folder);
+  const tracks = film.doc?.tracks;
+  if (tracks?.some(t => t.clips.length) && !tracks.some(t => t.clips.some(c => kindOf(c) === 'video'))) warmFilmPoster(root, folder);
   const outer = await outerOf(root);
   const missing = !statSync(join(root, FILM_FILE), { throwIfNoEntry: false })?.isFile();
   return { ...film, ...(missing ? { filmMissing: true } : {}), ...(outer ? { outer } : {}) };
@@ -640,6 +643,11 @@ export default (studio) => {
       const shareable = await filmShareable(project.path, project.duration, remixCheckState(project.path));
       return { ...shareable, title: project.name, exported: await exportedVideos(project.path, exports.list(project.id)) };
     },
+    'POST /projects/:project/community/repair': async ({ req, params }) => {
+      const project = await studio.project(params.project);
+      const { from, to } = /** @type {{ from?: unknown, to?: unknown }} */ (await studio.readJson(req));
+      return repairFilmSource(project.path, from, to);
+    },
     /* the film's render made for the Community (Publish's Content step): a video export into the project's own folder
        under its folder's name, as `openfilm film render` writes it, which its page there plays; the render it had goes to
        the trash first (an export never writes over a file, it would take another name). Its caption tracks are left
@@ -892,6 +900,18 @@ export default (studio) => {
       const folder = await timelineCall(() => createTimeline(at, { name: body.name, from: typeof body.from === 'string' ? body.from : null }));
       const timelines = await timelinesOf(at);
       return { timelines, made: timelines.find((t) => t.folder === folder) ?? null };
+    },
+    'POST /projects/:project/timelines/copy': async ({ req, params }) => {
+      const at = timelineOuter(await root(params.project));
+      const body = /** @type {{ sourceId?: unknown, folder?: unknown, name?: unknown }} */ (await studio.readJson(req) ?? {});
+      if (typeof body.sourceId !== 'string' || !body.sourceId || typeof body.folder !== 'string' || typeof body.name !== 'string')
+        throw new studio.HttpError(400, 'Choose a source project, timeline and name.');
+      const source = timelineOuter(await root(body.sourceId));
+      const { folder: from, name } = body;
+      const folder = await timelineCall(() => copyTimeline(at, source, from, name));
+      const timelines = await timelinesOf(at);
+      studio.emit(at, { type: 'files', paths: [`${folder}/${FILM_FILE}`] });
+      return { timelines, made: timelines.find(t => t.folder === folder) ?? null };
     },
     'PATCH /projects/:project/timelines': async ({ req, params }) => {
       const at = timelineOuter(await root(params.project));

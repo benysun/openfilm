@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld('openfilmNative', {
   platform: process.platform,
   /* the app: its flavour and version, the layout it kept, ffmpeg and updates as they are */
   hello: () => ipcRenderer.invoke('desktop:hello'),
+  onPausePreview: on('desktop:pause-preview'),
+  previewResumed: () => ipcRenderer.send('desktop:preview-resumed'),
   pathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
   revealPath: (path) => ipcRenderer.invoke('desktop:reveal', String(path)),
   /* a folder the person picks (Studio's "Open…" on its Projects list, the export's "Save to"): its path, or null */
@@ -61,6 +63,7 @@ contextBridge.exposeInMainWorld('openfilmNative', {
     close: (id) => ipcRenderer.invoke('desktop:tabs:close', { id }),
     removeFromSidebar: (projectId) => ipcRenderer.invoke('desktop:tabs:remove-from-sidebar', { projectId }),
     open: (projectId) => ipcRenderer.invoke('desktop:tabs:new', { projectId }),
+    openWithoutPreview: (projectId) => ipcRenderer.invoke('desktop:tabs:new', { projectId, withoutPreview: true }),
     move: (id, index) => ipcRenderer.invoke('desktop:tabs:move', { id, index }),
     report: (state) => ipcRenderer.invoke('desktop:tabs:report', state ?? {}),
     gone: (projectIds) => ipcRenderer.invoke('desktop:tabs:gone', { projectIds }),
@@ -110,6 +113,7 @@ contextBridge.exposeInMainWorld('openfilmNative', {
     refreshModels: (id, options) => ipcRenderer.invoke('desktop:agents:model-refresh', { id, ...options }),
     locate: (id, words) => ipcRenderer.invoke('desktop:agents:locate', { id, words }),
     useAutomatic: (id) => ipcRenderer.invoke('desktop:agents:automatic', { id }),
+    stopInstallCheck: (id) => ipcRenderer.invoke('desktop:agents:stop-install-check', { id }),
     install: (id) => ipcRenderer.invoke('desktop:agents:install', { id }),
     diagnose: (id) => ipcRenderer.invoke('desktop:agents:diagnose', { id }),
     checkUpdates: (id) => ipcRenderer.invoke('desktop:agents:update-check', { id }),
@@ -161,6 +165,9 @@ contextBridge.exposeInMainWorld('openfilmNative', {
 
   /* the chat's record of a project (chat-store.mjs): conversations, finished turns (.openfilm/chat), each turn's log (.openfilm/logs) */
   chat: {
+    loadDrafts: (projectId) => ipcRenderer.invoke('desktop:chat:drafts', { projectId }),
+    saveDraft: (projectId, sessionId, data, current) => ipcRenderer.invoke('desktop:chat:draft', { projectId, sessionId, data, current }),
+    onDraftError: on('desktop:chat:draft-error'),
     load: (project) => ipcRenderer.invoke('desktop:chat:load', { project }),
     saveSessions: (project, sessions, last) => ipcRenderer.invoke('desktop:chat:sessions', { project, sessions, last }),
     deleteSession: (project, sessionId) => ipcRenderer.invoke('desktop:chat:delete', { project, sessionId }),
@@ -188,6 +195,13 @@ contextBridge.exposeInMainWorld('openfilmNative', {
     commit: (id, covers) => ipcRenderer.invoke('desktop:skills:commit', { id, covers }),
     discard: (id) => ipcRenderer.invoke('desktop:skills:discard', { id }),
     reveal: () => ipcRenderer.invoke('desktop:skills:reveal'),
+  },
+  /* The desktop-only proxy for importing projects and skills. */
+  repositoryProxy: {
+    get: () => ipcRenderer.invoke('desktop:repository-proxy:get'),
+    set: invoke('desktop:repository-proxy:set'),
+    test: invoke('desktop:repository-proxy:test'),
+    onChange: on('desktop:repository-proxy:changed'),
   },
   /* the app's own preferences (Settings → Developer) */
   prefs: {

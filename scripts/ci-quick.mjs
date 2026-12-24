@@ -28,7 +28,7 @@ const groups = {
     'packages/openfilm/studio/server/community-search.test.mjs',
     'packages/openfilm/studio/server/providers/web.test.mjs',
   ],
-  'plugins/canvas/': ['plugins/canvas/add.test.mjs', 'plugins/canvas/src/lib/*.test.ts'],
+  'plugins/canvas/': ['plugins/canvas/add.test.mjs', 'plugins/canvas/save-library.test.mjs', 'plugins/canvas/src/lib/*.test.ts'],
   'plugins/cut/': ['plugins/cut/src/lib/*.test.ts'],
   'plugins/film/': [
     'plugins/film/src/lib/*.test.ts',
@@ -41,7 +41,7 @@ const groups = {
 };
 
 // Other providers use real FFmpeg fixtures in their full suites.
-const providers = ['azure', 'brave', 'cartesia', 'elevenlabs', 'fal', 'fishaudio', 'groq', 'inworld',
+const providers = ['azure', 'brave', 'cartesia', 'elevenlabs', 'fal', 'firecrawl', 'fishaudio', 'groq', 'inworld',
   'keenable', 'openai', 'pexels', 'pixabay', 'tavily', 'volcengine'];
 for (const id of providers) groups[`plugins/${id}/`] = [`plugins/${id}/*.test.mjs`];
 
