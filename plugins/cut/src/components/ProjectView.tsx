@@ -19,7 +19,7 @@ import { cut, laneHeight, publishCut, showSection, useAdded, wordsIn, type CutCh
 import { audioClips, audioDraftOf } from '../extend/audio';
 import { audioRepairOf } from '@openfilm/film/page';
 import { PluginBoundary } from '../extend/boundary';
-import { addCue, applyOps, assetDropInsert, assetRunInsert, assetRunMs, clipboardItemsOf, clipboardNow, compactScale, compoundFolder, compoundOf, coversApi, coverThumb, shapeOf, createViewerZoom, cueRule, cutForClick, cutMovesOn, declarations, declared, dissolvedOf, editModelOf, exactRate, FILM_SUBTITLE_LANGUAGES, filmApi, filmClipKind, filmDocLoc, filmFrameBox, filmShape, filmSrcIsPage, filmSrcIsStill, filmSrcKind, filmTrackBadges, findTransitions, foldHeads, footageFps, frameMs, freshLink, headsOf, isLibraryText, layoutTracks, linkedIds, madeOfSpeech, magnetOn, mainTrackOf, missingStreams, nestedFilmSrc, otherStreams, parseFilmDocLoc, PARTS, pasteEdit, pendingDropOf, pictureCuts, placeCues, planAddStreams, planCutRange, planDetachAudio, planMove, planRippleTrim, planRoom, planSpeed, PLAYBACK_SPEED_MAX, Player, presetsOn, Preview, readMotion, readVtt, setCueRule, setTimecodeFps, shifted, slowestSpeed, snapToFrame, soundLaneHit, soundOnly, srcInto, srcOutOf, stepFrames, takesMotion, takesSpeed, textVars, TRANSITION_MS, untouchedSpeech, usePreviewPrefs, useSettledProblem, withIds, withMotion, withPendingBlocks, withPreset, withWords, writePreviewPref, writeVtt, type AssetDropTarget, type AssetLaneHit, type AssetRunInsert, type CoverList, type EditMode, type FilmBox, type FilmDoc, type FilmFrameId, type FilmInfo, type FilmOverride, type FilmTransition, type FilmValue, type MediaFacts, type MgTransform, type Motion, type NodeOverride, type OverridePivot, type PendingDrop, type PlayedReport, type Preset, type PresetSlot, type PreviewHandle, type StageElement, type StageElementStyle, type StageGeometry, type TimelineBlock, type TimelineClipboardItem, type TimelineTrack, type TransitionAsk, reverseTrimSource, canvasOfFilm, ofTrial, Tried, type EditModel, localMsOf, planEdges, sourceMsAt, type SpeedCurve, inLook, withVars, withDeclarations, clipboardTracksOf, pasteLane, trackByLane, type PasteTarget } from '@openfilm/film/page';
+import { addCue, applyOps, assetDropInsert, assetRunInsert, assetRunMs, clipboardItemsOf, clipboardNow, compactScale, compoundFolder, compoundOf, coversApi, coverThumb, shapeOf, createViewerZoom, cueRule, cutForClick, cutMovesOn, declarations, declared, dissolvedOf, editModelOf, exactRate, FILM_SUBTITLE_LANGUAGES, filmApi, filmClipKind, filmDocLoc, filmFrameBox, filmShape, filmSrcIsPage, filmSrcIsStill, filmSrcKind, filmTrackBadges, findTransitions, foldHeads, footageFps, frameMs, freshLink, headsOf, isLibraryText, layoutTracks, linkedIds, madeOfSpeech, magnetOn, mainTrackOf, missingStreams, nestedFilmSrc, otherStreams, parseFilmDocLoc, PARTS, pasteEdit, pendingDropOf, pictureCuts, placeCues, planAddStreams, planCutRange, planDetachAudio, planMove, planRippleTrim, planRoom, planSpeed, PLAYBACK_SPEED_MAX, Player, presetsOn, Preview, readMotion, readVtt, setCueRule, setTimecodeFps, shifted, slowestSpeed, snapToFrame, soundLaneHit, soundOnly, srcInto, srcOutOf, stepFrames, takesMotion, takesSpeed, textVars, TRANSITION_MS, untouchedSpeech, usePreviewPrefs, useFilmProblem, withIds, withMotion, withPendingBlocks, withPreset, withWords, writePreviewPref, writeVtt, type AssetDropTarget, type AssetLaneHit, type AssetRunInsert, type CoverList, type EditMode, type FilmBox, type FilmDoc, type FilmFrameId, type FilmInfo, type FilmOverride, type FilmTransition, type FilmValue, type MediaFacts, type MgTransform, type Motion, type NodeOverride, type OverridePivot, type PendingDrop, type PlayedReport, type Preset, type PresetSlot, type PreviewHandle, type StageElement, type StageElementStyle, type StageGeometry, type TimelineBlock, type TimelineClipboardItem, type TimelineTrack, type TransitionAsk, reverseTrimSource, canvasOfFilm, ofTrial, Tried, type EditModel, localMsOf, planEdges, sourceMsAt, type SpeedCurve, inLook, withVars, withDeclarations, clipboardTracksOf, pasteLane, trackByLane, type PasteTarget } from '@openfilm/film/page';
 import { clipAudio, clipRef, cutsOf, cutTrack, FILM, filmCommandOf, filmCommandOfRef, filmFrame, filmReference, filmRefOf, filmRefOfLink, isLibraryClip, isTextClip, layerRef, markRange, momentRef, onCut, orderedRange, placedGroup, rangeRef, regionRef, trackRef, withLibraryLook as withLook, type Clip, type ClipFrameSource, type Film, type FilmRange, type Op, type ProjectSettings, type FilmCommand, type FilmRef, isLibraryTitle } from '@openfilm/film/page';
 import { frameQueue, formatDuration, fromLibrary, libraryBox, type SavedGroupClip } from 'openfilm/studio';
 import { libraryItemOfClip } from '@openfilm/film/page';
@@ -158,7 +158,7 @@ import type { MaskShape } from '@openfilm/film/page';
 import { nextOverrides, overrideOf, type OverrideGeometry, type OverrideTarget } from '../lib/film-overrides';
 /* Studio's public interface for what it offers (the app's chat, its commands, the edit's `add`, Settings), and the
    shell's frame and wiring, OpenFilm-internal, for the rest */
-import { blocks, chat, fileRef, frameUrl, onCommand, openSettings, provide, showProjectHere, stillUrl } from 'openfilm/studio';
+import { blocks, chat, fileRef, frameUrl, lettersOf, onCommand, openSettings, provide, showProjectHere, stillUrl } from 'openfilm/studio';
 
 /** How far a caption track's translation sits above it (% of the frame): about a line. */
 const TRANSLATION_LIFT_PCT = 7;
@@ -166,6 +166,8 @@ const TRANSLATION_LIFT_PCT = 7;
 const PANE = 'relative flex min-h-0 min-w-0 flex-col overflow-hidden';
 /** The files a picture inside a page can be replaced with. */
 const PICTURE_FILE = /\.(png|jpe?g|gif|webp|avif|svg|bmp)$/i;
+/** The words of a subtitle file brought in, whatever letters it is in: those of a Chinese Windows are often GBK. */
+const wordsOf = async (file: File) => lettersOf(new Uint8Array(await file.arrayBuffer()));
 /** A move's transition in the library, by the move's name. */
 const moveItem = (move: string | undefined) => (move ? itemByCid(`transition/move-${move}`) ?? builtInItem(`${BUILT_IN}/motions/move-${move}`) : null);
 /* ⌘ is the modifier on a Mac, Ctrl elsewhere (the editor's keys, lib/timeline-keys) */
@@ -1141,7 +1143,6 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
     });
   }, [cuePick]);
   const inspectorIdle = inspectorContent === 'selection' && !stageElement && !selectedBlocks.length;
-  const filmRead = Boolean(layoutFilm);
   /**
    * How the edit's blocks are drawn where the panels are docked, in `room` (the row's width beside the viewer, the
    * column's height; 0: not measured yet), with their places (by id) and, where the panels float, their boxes.
@@ -1171,10 +1172,10 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
     const layersFit = Boolean(free) || !rowWidth || layersShownWidth >= 180;
     const layersShown = Boolean(places.layers?.open) && layersFit;
     return {
-      timelineShownHeight, timelineMinHeight, timelineShown: Boolean(places.timeline?.open) && filmRead, inspectorShown, inspectorShownWidth,
+      timelineShownHeight, timelineMinHeight, timelineShown: Boolean(places.timeline?.open), inspectorShown, inspectorShownWidth,
       layersWidth, layersShownWidth, layersFit, layersShown,
     };
-  }, [timelineFit, timelineMin, inspectorIdle, inspectorRequested, filmRead]);
+  }, [timelineFit, timelineMin, inspectorIdle, inspectorRequested]);
   const { inspectorShown, inspectorShownWidth, layersShownWidth, layersFit, layersShown } = editSizes(arrangement.room, own.places, own.free);
   const toggleInspector = () => {
     if (!inspectorShown) setInspectorRequested(true);
@@ -2862,7 +2863,7 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
   const newCaptionTrack = React.useCallback(async (file: File | null, atMs = 0): Promise<string | null> => {
     let text = '';
     let picked: string | null = null;
-    if (file) text = await file.text();
+    if (file) text = await wordsOf(file);
     else {
       const atMs = snapToFrame(timeRef.current);
       const made = atMs < totalMs - 100 ? addCue(readVtt('WEBVTT\n'), atMs / 1000, t('plugin.cut.subtitleRow.newText'), totalMs / 1000) : null;
@@ -4825,7 +4826,8 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
   const agentWorking = useAgentWorking();
   const unreadableFilm = film.broken ?? (!film.film && loaded && !loaded.doc && !loaded.filmMissing ? loaded : null);
   const filmProblem = filmMissing === 'gone' ? 'missing' : unreadableFilm?.rev ?? null;
-  const showFilmProblem = useSettledProblem(filmProblem, agentWorking);
+  const showFilmProblem = useFilmProblem(filmProblem, agentWorking);
+  const [restoringLastGood, setRestoringLastGood] = React.useState(false);
   const failedHere = React.useMemo(() => failedPageAt(timelineTracks, failedPages, timeMs), [timelineTracks, failedPages, timeMs]);
   const timelineTrouble = React.useMemo(() => {
     const out = new Map<string, 'decode' | 'unreachable' | 'missing' | 'waiting' | 'failed'>(agentWorking && [...mediaTrouble.values()].includes('missing')
@@ -5849,7 +5851,7 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
     try {
       const src = original ? await newCaptionTrack(file) : null;
       if (original && !src) return;
-      if (translate) await translateTrack(src ? { src } : { text: await file.text(), name: `${file.name.replace(/\.[^.]+$/, '')}.${translate}` }, translate);
+      if (translate) await translateTrack(src ? { src } : { text: await wordsOf(file), name: `${file.name.replace(/\.[^.]+$/, '')}.${translate}` }, translate);
     } finally { setCaptionsMaking(false); }
   }, [newCaptionTrack, translateTrack]);
   /* the project's version history is the shell's (shell/history); what it asks of the edit is given with the rest
@@ -6394,16 +6396,39 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
                   )}
                 </div>
                 {showFilmProblem && filmMissing !== 'gone' && unreadableFilm ? (
-                  <div data-film-broken="" className="mx-2 mb-1 flex items-start gap-2 rounded-md border border-[var(--warn)] px-2.5 py-1.5 text-[12px] leading-snug text-[var(--text)]">
-                    <TriangleAlert size={14} className="mt-px shrink-0 text-[var(--warn)]" aria-hidden />
-                    <div className="min-w-0">
-                      <p role="status" className="font-medium">{t(film.film ? 'plugin.cut.project.previewPrevious' : 'plugin.cut.project.filmBroken')}</p>
+                  <div data-film-broken="" role="alert" className="mx-2 mb-1 flex items-start gap-2 rounded-md border border-[var(--warn)] bg-[var(--bg-panel)] px-2.5 py-2 text-[12px] leading-snug text-[var(--text)]">
+                    <TriangleAlert size={14} className="mt-0.5 shrink-0 text-[var(--warn)]" aria-hidden />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium">{t(film.film ? 'plugin.cut.project.previewPrevious' : 'plugin.cut.project.filmBroken')}</p>
                       {unreadableFilm.problems.length ? (
                         <details className="mt-0.5 text-[var(--text-muted)]">
                           <summary className="cursor-pointer">{t('plugin.cut.project.previewDetails')}</summary>
                           <p className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words">{unreadableFilm.problems.join('\n')}</p>
                         </details>
                       ) : null}
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <button type="button" data-film-reload="" onClick={() => film.refresh()}
+                          className="rounded-md border border-[var(--border)] bg-[var(--bg-raised)] px-2.5 py-1 font-medium text-[var(--text)] hover:bg-[var(--bg-hover)]">
+                          {t('plugin.cut.project.filmReload')}
+                        </button>
+                        {unreadableFilm.lastGood ? (
+                          <button type="button" data-film-restore-last-good="" disabled={restoringLastGood || agentWorking}
+                            title={agentWorking ? t('plugin.cut.project.filmRestoreWhileWorking') : undefined}
+                            onClick={() => {
+                              setRestoringLastGood(true);
+                              void filmApi.restoreLastGoodFilm(projectId)
+                                .then(() => { film.refresh(); })
+                                .catch((e: unknown) => showError(e instanceof Error ? e.message : String(e)))
+                                .finally(() => setRestoringLastGood(false));
+                            }}
+                            className="rounded-md border border-[var(--accent)] px-2.5 py-1 font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)] disabled:opacity-50">
+                            {t('plugin.cut.project.filmRestoreLastGood')}
+                          </button>
+                        ) : null}
+                        {agentWorking && unreadableFilm.lastGood ? (
+                          <span className="w-full text-[11px] text-[var(--text-muted)]">{t('plugin.cut.project.filmRestoreWhileWorking')}</span>
+                        ) : null}
+                      </div>
                     </div>
                   </div>
                 ) : null}
@@ -6547,13 +6572,14 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
               ) : null}
             </>
 
-            {timelineOpen && layoutFilm ? (
+            {timelineOpen ? (
               <InBlock id="timeline">
               <div className={`${PANE} flex-1 bg-[var(--bg-panel)]`} data-workspace-timeline
                 onPointerDownCapture={() => { dismissLibraryPreview.current(); if (pickedMedia) pickMedia(null); }}>
                 {/* until the film is read (or could not be), its place says the timeline is being read: left empty, it was
                     a blank panel for a moment, and for as long as a film whose pages do not come is waited for (River,
                     2026-12-12: "click and it goes at once; what has not loaded yet holds its place with a loading hint") */}
+                {layoutFilm ? <>
                 {!film.film && !previewError && (
                   <div role="status" aria-busy="true" className="absolute inset-0 flex items-center justify-center gap-2 text-[13px] text-[var(--text-muted)]">
                     <LoaderCircle size={15} className="animate-spin motion-reduce:animate-none" />
@@ -6647,6 +6673,26 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
                     onReplaceDrop={replaceDroppedAsset}
                   />
                 </div>}
+                </> : (
+                  <div className="absolute inset-0 flex min-h-0 min-w-0 flex-col" data-timeline-scope="main" data-timeline-unreadable={unreadableFilm ? '' : undefined}
+                    style={timelineMetersShown ? { right: AUDIO_METERS_WIDTH } : undefined}>
+                    {timelines.tabs}
+                    <div className="@container relative flex h-[34px] shrink-0 items-center gap-1.5 border-b px-2" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border)' }}>
+                      {timelines.plus}
+                      <span className="mx-0.5 h-4 w-px" style={{ background: 'var(--tl-toolbar-divider)' }} />
+                    </div>
+                    <div className="flex min-h-0 flex-1 items-center justify-center p-4">
+                      {unreadableFilm ? (
+                        <p role="status" className="max-w-[36rem] text-center text-[12.5px] leading-relaxed text-[var(--text-muted)]">{t('plugin.cut.project.filmBrokenTabsHint')}</p>
+                      ) : (
+                        <div role="status" aria-busy="true" className="flex items-center gap-2 text-[13px] text-[var(--text-muted)]">
+                          <LoaderCircle size={15} className="animate-spin motion-reduce:animate-none" />
+                          <span>{t('plugin.cut.timelines.reading')}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
                 {timelineMetersShown ? (
                   <div className="absolute inset-y-0 right-0">
                     <AudioMeters levels={tools.levels} playing={playing} onMenu={openMeterMenu} vertical />
