@@ -29,7 +29,11 @@ import { PROVIDER_SITES } from '@/lib/providers';
 import { accountOrg, maskedAgentEmail, missingActions, ownModelError, ownNetwork, switchOffer } from '@/lib/agent-row';
 
 /** The words under an agent waiting for its sign-in, for those whose sign-in needs more than the usual hint. */
-const WAITING_HINTS: Partial<Record<HostAgentId, string>> = { minimax: 'settings.agents.waitingHintMinimax', codebuddy: 'settings.agents.waitingHintCodebuddy' };
+const WAITING_HINTS: Partial<Record<HostAgentId, string>> = {
+  minimax: 'settings.agents.waitingHintMinimax',
+  codebuddy: 'settings.agents.waitingHintCodebuddy',
+  doubao: 'settings.agents.waitingHintDoubao',
+};
 import { ProviderMark } from './ProviderMark';
 import { agentMark } from '@/lib/provider-marks';
 import { SettingsSelect } from './SettingsSelect';
@@ -37,7 +41,8 @@ import { SettingsButton, SettingsField, SettingsGroup, SettingsInset, SettingsIt
 import { AgentConnectionHelp } from './AgentConnectionHelp';
 import { OpenFilmAgentDialog } from './OpenFilmAgentDialog';
 
-function useHostAgents(): HostAgent[] | null {
+/** What the app knows of the agents, as it changes; null: not said yet. */
+export function useHostAgents(): HostAgent[] | null {
   const [agents, setAgents] = React.useState<HostAgent[] | null>(null);
   React.useEffect(() => {
     const host = studioHost?.agents;
@@ -63,8 +68,8 @@ const OWN: readonly HostAgentId[] = ['codex', 'claude', 'copilot', 'cursor', 'op
   'qoder', 'grok', 'kiro', 'mimo', 'devin', 'muse', 'hermes', 'doubao'];
 const MORE_ORDER: Partial<Record<HostAgentId, number>> = { antigravity: 0, deepseek: 1 };
 /** whose maker's mark is its company's */
-function AgentMark({ id }: { id: HostAgentId }) {
-  return id === 'byok' ? <KeyRound size={16} /> : <ProviderMark id={agentMark(id)} size={17} />;
+export function AgentMark({ id, size = 17 }: { id: HostAgentId; size?: number }) {
+  return id === 'byok' ? <KeyRound size={size - 1} /> : <ProviderMark id={agentMark(id)} size={size} />;
 }
 
 /** Codex reports its account and plan together. A reconnect can change both while status stays ready. */
@@ -617,7 +622,7 @@ function Offer({ chosen, dim, title, onClick, children }: { chosen: boolean; dim
  * on, and its context length (empty: 128K). Checked before it is kept. The model services running on this computer
  * are offered under the address, and the models at an address on the person's own machines under the model.
  */
-function OwnModelForm({ model, models, onDone }: { model?: HostOwnModel; models: HostOwnModel[]; onDone: () => void }) {
+export function OwnModelForm({ model, models, onDone }: { model?: HostOwnModel; models: HostOwnModel[]; onDone: () => void }) {
   const t = useT();
   const host = studioHost?.agents;
   const [name, setName] = React.useState(model?.name ?? '');
