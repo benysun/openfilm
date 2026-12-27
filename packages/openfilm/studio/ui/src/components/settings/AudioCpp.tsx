@@ -8,13 +8,12 @@ import { RefreshCw } from 'lucide-react';
 import { useT } from '@/i18n';
 import { useAudioCpp, type AudioCppModel, type AudioCppSlot } from '@/lib/audio-cpp';
 import type { OwnProvider } from '@/lib/providers';
-import { Card, DIALOG_LAYER } from './ProvidersSection';
+import { Card, DIALOG_LAYER, type ServiceEntry } from './ProvidersSection';
 import { DialogIdentity } from './DialogIdentity';
 import { ProviderMark } from './ProviderMark';
 import { SettingsButton, SettingsField, settingsError } from './ui';
 import { SettingsSelect } from './SettingsSelect';
 
-const chipClass = 'inline-flex h-9 items-center gap-2 rounded-full border px-3.5 text-[14px] transition hover:border-[var(--border-strong)] hover:text-[var(--text)]';
 const SLOTS: { slot: AudioCppSlot; task: string; label: string }[] = [
   { slot: 'tts', task: 'tts', label: 'settings.audiocpp.tts' },
   { slot: 'vc', task: 'vc', label: 'settings.audiocpp.vc' },
@@ -23,17 +22,13 @@ const SLOTS: { slot: AudioCppSlot; task: string; label: string }[] = [
   { slot: 'asr', task: 'asr', label: 'settings.audiocpp.asr' },
 ];
 
-export function AudioCppChip({ provider, onOpen }: { provider: OwnProvider | undefined; onOpen: () => void }) {
-  const t = useT();
+/** audio.cpp among the services: connected while it has an address and a model chosen. */
+export function audioCppEntry(t: ReturnType<typeof useT>, provider: OwnProvider | undefined): ServiceEntry {
   const on = Boolean(provider?.source);
-  return (
-    <button type="button" onClick={onOpen} data-service-chip="audio-cpp"
-      className={`${chipClass} ${on ? 'border-[var(--border-strong)] text-[var(--text)]' : 'border-[var(--border)] text-[var(--text-muted)]'}`}>
-      <ProviderMark id="audio-cpp" size={15} />
-      audio.cpp
-      {on ? <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" aria-label={t('settings.providers.connected')} /> : null}
-    </button>
-  );
+  return {
+    id: 'audio-cpp', mark: <ProviderMark id="audio-cpp" size={18} />, name: 'audio.cpp', on,
+    about: (provider?.verbs ?? []).map((verb) => t(`settings.providers.verbs.${verb}`)).join(' · '),
+  };
 }
 
 const cloneTask = (task: string | undefined) => task === 'clon' || task === 'clone';

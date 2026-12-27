@@ -1,11 +1,11 @@
 /**
  * The editor's audio and timeline tools, gathered for the project's page (ProjectView): markers (lib/markers), solo
- * (lib/solo), track heights (lib/track-heights), loudness normalization (lib/loudness), freeze frame
- * (lib/freeze-frame) and replacing a clip (lib/clip-replace). What the timeline draws and its menus offer come from
+ * (lib/solo), track heights (lib/track-heights), loudness normalization (lib/loudness), music that goes down while
+ * someone speaks (the inspector's switch: lib/clip-sound), freeze frame (lib/freeze-frame) and replacing a clip (lib/clip-replace). What the timeline draws and its menus offer come from
  * here; the edits go through the page's own edit, one write and one undo step each.
  */
 import * as React from 'react';
-import { AudioLines, GalleryHorizontal, HardDriveUpload, Replace, Rewind, Scissors, Snowflake, Speech } from 'lucide-react';
+import { AudioLines, AudioWaveform, GalleryHorizontal, HardDriveUpload, Replace, Rewind, Scissors, Snowflake, Speech } from 'lucide-react';
 
 import { useKeyHint, useT } from 'openfilm/studio/react';
 import { canReplace, familyOfClip, replaceClip, type ReplaceFamily, type ReplaceFile } from '../lib/clip-replace';
@@ -14,7 +14,7 @@ import { isBeat, musicBeats, withBeats } from '../lib/music-beats';
 import { loadWave } from './BlockWaveform';
 import { reselectable } from '../lib/clip-reselect';
 import { freezeSourceMs, planFreeze } from '../lib/freeze-frame';
-import { loudnessOf, loudParts, soundsAlike } from '../lib/clip-sound';
+import { loudnessOf, loudParts, mayGiveWay, soundsAlike } from '../lib/clip-sound';
 import { LOUDNESS_TARGETS, measuredSpan, normalizeVolume } from '../lib/loudness';
 import { canChangeVoice } from '../lib/voice-change';
 import {
@@ -25,7 +25,7 @@ import type { ClipEdit } from '../lib/film-clip-edits';
 import { retimeMarkers } from '../lib/clip-retime';
 import { historyMoved, projectEvents, type ActionId, type MediaListing } from 'openfilm/studio';
 import { heardClips, placeSolo, toggleSolo } from '../lib/solo';
-import { filmApi, linkedIds, parseFilmDocLoc, sourceMsAt, type EditModel, type Player, type TimelineBlock, type TimelineTrack } from '@openfilm/film/page';
+import { AUDIO_DUCK, clipAudio, filmApi, linkedIds, parseFilmDocLoc, sourceMsAt, tidyAudio, type EditModel, type Player, type TimelineBlock, type TimelineTrack } from '@openfilm/film/page';
 import { type Clip, type Film, type Op, type ProjectSettings, type PropValue } from '@openfilm/film/page';
 import { readTimelinePrefs, switchesOf } from '../lib/timeline-prefs';
 import { ownTrackHeight, sizeOf, withTrackHeight, TRACK_SIZES, type TrackSize } from '../lib/track-heights';
@@ -376,6 +376,14 @@ export function useEditorTools({
     }
   }, [projectId, edit, toast, t]);
 
+  /* ── music that goes down while someone speaks ── */
+  const duckOf = React.useCallback((block: TimelineBlock) => clipAudio(filmRef.current?.tracks.flatMap((tr) => tr.clips).find((c) => c.id === block.clipId)), []);
+  const giveWay = React.useCallback(async (block: TimelineBlock, on: boolean) => {
+    const value = tidyAudio({ ...duckOf(block), duck: on ? AUDIO_DUCK : 0 }) as PropValue;
+    const failed = await edit([{ op: 'props', edits: [{ clip: block.clipId!, prop: 'audio', value }] }], `plugin.cut.history.${on ? 'stepLowered' : 'stepLoweredOff'}|${block.clipId}`);
+    if (failed) toast.showError(failed);
+  }, [duckOf, edit, toast]);
+
   /* ── freeze frame ── */
   const freeze = React.useCallback(async (block: TimelineBlock) => {
     const at = timeRef.current;
@@ -544,6 +552,14 @@ export function useEditorTools({
         },
       });
     }
+    if (one?.clipId && parseFilmDocLoc(one.loc ?? '') != null) {
+      const on = (duckOf(one)?.duck ?? 0) > 0;
+      if (on || mayGiveWay(one)) {
+        out.push({ id: 'duck', label: t('plugin.cut.inspector.sound.duck'), icon: <AudioWaveform size={14} />, checked: on,
+          disabled: tracksRef.current.some((tr) => tr.locked && tr.blocks.some((b) => b.id === one.id)), hint: t('plugin.cut.timeline.trackLocked'),
+          onSelect: () => { void giveWay(one, !on); } });
+      }
+    }
     if (one?.clipId) {
       const choices = replaceEntries([one]);
       out.push({
@@ -570,7 +586,7 @@ export function useEditorTools({
       out.splice(at >= 0 ? at + 1 : out.length, 0, entry);
     }
     return out;
-  }, [detecting, splitScenes, markers, findingBeats, findBeats, saveMarkers, measuring, media, normalize, freeze, reverse, replaceEntries, addMarkerHere, onChangeVoice, onReselect, editModel, timeRef, t, keyHint]);
+  }, [detecting, splitScenes, markers, findingBeats, findBeats, saveMarkers, duckOf, giveWay, measuring, media, normalize, freeze, reverse, replaceEntries, addMarkerHere, onChangeVoice, onReselect, editModel, timeRef, t, keyHint]);
 
   /* ── what the timeline draws ── */
   const clipMarkersByTrack = React.useMemo(() => {

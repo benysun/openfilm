@@ -15,7 +15,7 @@
  *   clipSpan(clip, …)       → which seconds of its source a clip plays, and how long it lasts on the film
  *   pictureRect(kind, …)    → where a clip's picture lands on the stage (its `box`)
  */
-import { AUDIO_FIELDS, checkAudio } from './clip-audio.mjs';
+import { AUDIO_FIELDS, checkAudio, clipAudio } from './clip-audio.mjs';
 import { clipKind } from './media-kind.mjs';
 import { clockFilm, clockSource, clockSpeed, curveAverage, curveClock, curveOfText, curveProblem, curveText } from './speed-curve.mjs';
 
@@ -57,21 +57,25 @@ export const lastMediaSeek = (from, end) => Math.max(from, end - SEEK_MARGIN);
  * says music (bed, music, song, loop…) or an effect (sfx, hit, whoosh…) decides, and the Library's say which they are;
  * anything else (a video's own sound among them) is a voice.
  */
-export function soundRole(src) {
+export const soundRole = (src) => soundSays(src) ?? 'voice';
+
+/** What a sound is for as its folder or its name says it; null where neither does. */
+export function soundSays(src) {
   const path = String(src).toLowerCase();
   const folders = path.split('/').slice(0, -1).reverse();
   for (const folder of folders) {
-    if (/^(sfx|fx|effects?|sound-?effects?)$/.test(folder)) return 'sfx';
-    if (/^(music|bgm)$/.test(folder)) return 'music';
-    if (/^(vo|voices?|voice-?over|narration)$/.test(folder)) return 'voice';
+    if (/^(sfx|fx|effects?|sound-?effects?|音效)$/.test(folder)) return 'sfx';
+    if (/^(music|bgm|音乐|配乐|背景音乐)$/.test(folder)) return 'music';
+    if (/^(vo|voices?|voice-?over|narration|人声|配音|旁白)$/.test(folder)) return 'voice';
   }
   const name = path.split('/').pop() ?? '';
   /* one of the Library's says so itself, whatever else its name says (community-sound-music-box-…) */
   const own = /^community-(music|sound)-/.exec(name)?.[1];
   if (own) return own === 'music' ? 'music' : 'sfx';
-  if (/(^|[^a-z])(bed|music|song|soundtrack|score|theme|loop|ambient|ambience|beat)([^a-z]|$)/.test(name)) return 'music';
-  if (/(^|[^a-z])(sfx|fx|hit|whoosh|swoosh|riser|impact|ding|chime)([^a-z]|$)/.test(name)) return 'sfx';
-  return 'voice';
+  if (/(^|[^a-z])(bed|music|song|soundtrack|score|theme|loop|ambient|ambience|beat|bgm)([^a-z]|$)|音乐|配乐|伴奏|歌曲/.test(name)) return 'music';
+  if (/(^|[^a-z])(sfx|fx|hit|whoosh|swoosh|riser|impact|ding|chime)([^a-z]|$)|音效/.test(name)) return 'sfx';
+  if (/(^|[^a-z])(vo|voice|voice-?over|narration|narrator|dialogue|speech|interview)([^a-z]|$)|人声|配音|旁白|解说|口播|对白|采访/.test(name)) return 'voice';
+  return null;
 }
 
 /* a src with a scheme (https:, data:) is an address, kept as written; any other is the path of a file */
@@ -759,7 +763,9 @@ export function clipMix(clip) {
   const amount = clip.overrides?.find((o) => o.at === undefined)?.voiceClean;
   const label = clip.attrs?.['data-sound-role'];
   const role = label === 'ambience' ? 'sfx' : label === 'mixed' ? 'footage' : label;
-  const fallback = audioRepairOf(clip) && (clipKind(clip.src) === 'video' ? 'footage' : soundRole(clip.src));
+  const fallback = audioRepairOf(clip) ? (clipKind(clip.src) === 'video' ? 'footage' : soundRole(clip.src))
+    /* what gives way to speech is music, where its file does not say what it is */
+    : clip.src && clipAudio(clip)?.duck && clipKind(clip.src) === 'sound' && !soundSays(clip.src) ? 'music' : undefined;
   return {
     ...(['music', 'voice', 'sfx', 'footage'].includes(role) ? { role } : fallback ? { role: fallback } : {}),
     ...(typeof amount === 'number' && amount > 0 && amount <= 1 ? { chain: [{ name: 'voice-clean', amount }] } : {}),
@@ -1366,7 +1372,7 @@ export function flipOf(style) {
 export function stageFill(value) {
   const v = (value ?? '').trim();
   if (!v || v === 'none') return null;
-  const blur = /^blur(?:\s+(\d*\.?\d+))?$/i.exec(v);
+  const blur = /^blur(?:\s+(\d+(?:\.\d+)?|\.\d+))?$/i.exec(v);
   return blur ? { blur: Math.min(100, blur[1] == null ? 50 : Number(blur[1])) } : { color: v };
 }
 
@@ -1654,6 +1660,28 @@ export function readFilmFile(text, sourceStarts) {
     return c === undefined ? `${FILM_FILE}:${place.line} <section>` : `${FILM_FILE}:${place.clips[Number(c)]}`;
   }));
   return { value: read.doc ? value : null, doc: read.doc, problems: said, layout: read.doc ? layout : null };
+}
+
+/** What a film.html in other letters than UTF-8 is refused with. */
+export const NOT_UTF8 = `${FILM_FILE} is not in UTF-8: save it as UTF-8 to edit it`;
+
+/**
+ * Read film.html from raw bytes only when they are strict UTF-8 and parse as a film. Latin-1 / GBK / UTF-16 bytes are
+ * refused with a problem to convert to UTF-8 (`utf8` false), never silently decoded into U+FFFD paths pointing at files
+ * that are not there.
+ * @param {Uint8Array} bytes
+ */
+export function readFilmUtf8(bytes) {
+  /* ignoreBOM: true keeps a leading UTF-8 BOM in `text` (like fs.readFile 'utf8' always did), so `text` re-encodes to the exact disk bytes for replaceIfStill and revOf(text) matches revOf(bytes) */
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  let text;
+  try { text = decoder.decode(bytes); }
+  catch {
+    return { text: new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes), value: null, doc: null, problems: [NOT_UTF8], utf8: false };
+  }
+  if (!text.trim()) return { text, value: null, doc: null, problems: [`${FILM_FILE} is empty`], utf8: true };
+  const { value, doc, problems } = readFilmFile(text);
+  return { text, value: doc ? value : null, doc, problems, utf8: true };
 }
 
 /**

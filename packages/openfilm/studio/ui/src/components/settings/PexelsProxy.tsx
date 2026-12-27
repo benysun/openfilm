@@ -7,24 +7,18 @@ import { RefreshCw, Trash2 } from 'lucide-react';
 import { useT } from '@/i18n';
 import { usePexelsProxy } from '@/lib/pexels-proxy';
 import type { OwnProvider } from '@/lib/providers';
-import { Card } from './ProvidersSection';
+import { Card, type ServiceEntry } from './ProvidersSection';
 import { DialogIdentity } from './DialogIdentity';
 import { ProviderMark } from './ProviderMark';
 import { SettingsButton, SettingsField, settingsError } from './ui';
 
-const chipClass = 'inline-flex h-9 items-center gap-2 rounded-full border px-3.5 text-[14px] transition hover:border-[var(--border-strong)] hover:text-[var(--text)]';
-
-export function PexelsProxyChip({ provider, onOpen }: { provider: OwnProvider | undefined; onOpen: () => void }) {
-  const t = useT();
+/** The Pexels proxy among the services: connected while it has an address and an auth header. */
+export function pexelsProxyEntry(t: ReturnType<typeof useT>, provider: OwnProvider | undefined): ServiceEntry {
   const on = Boolean(provider?.source);
-  return (
-    <button type="button" onClick={onOpen} data-service-chip="pexels-proxy"
-      className={`${chipClass} ${on ? 'border-[var(--border-strong)] text-[var(--text)]' : 'border-[var(--border)] text-[var(--text-muted)]'}`}>
-      <ProviderMark id="pexels-proxy" size={15} />
-      Pexels proxy
-      {on ? <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" aria-label={t('settings.providers.connected')} /> : null}
-    </button>
-  );
+  return {
+    id: 'pexels-proxy', mark: <ProviderMark id="pexels-proxy" size={18} />, name: t('settings.pexelsProxy.title'), on,
+    about: (provider?.verbs ?? []).map((verb) => t(`settings.providers.verbs.${verb}`)).join(' · '),
+  };
 }
 
 export function PexelsProxyDialog({ onChanged, onClose }: { onChanged: () => void; onClose: () => void }) {

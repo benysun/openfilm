@@ -32,7 +32,7 @@
  *   projects/<p>/transition-pages  POST { name, html } → { path }: the page under a dip to white, kept once
  *   projects/<p>/preview-cache   GET or POST: renders of the stretches the preview played late, asked for when not made
  *                                yet (preview-cache.mjs); `action` retry, clear, cancel or pause
- *   projects/<p>/exports[/…]     its exports (exports.mjs): GET (`view` queue, captions, project, settings, else all),
+ *   projects/<p>/exports[/…]     its exports (exports.mjs): GET (`view` queue, timelines, captions, project, settings, else all),
  *                                POST one or `{ jobs }`; DELETE exports/<id>; POST exports/<id>/reveal or open. Each
  *                                change of one is told its pages as `{ type: 'export', job }` (the film library's event)
  *   projects/<p>/community[/…]   the film as it would be shared with the Community (GET), its render for that (POST
@@ -57,10 +57,10 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { access, mkdir, readFile, readdir, rename, rmdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, resolve } from 'node:path';
 import {
-  COVERS, EditError, FILM_FILE, FRAME_RATES, changeProjectFilm, compoundOuter, configurePersonEdits, editProjectFilm, filesWritten, isPage, kindOf, noteFor, noteSaid,
-  patchProjectSettings, readPartFilm, readProjectFilm, readProjectSettings, settleProjectFilm, studioWrote, writePartFilm,
+  COVERS, EditError, FILM_FILE, FRAME_RATES, changeProjectFilm, compoundOuter, configurePersonEdits, editProjectFilm, filesWritten, isPage, kindOf, lastGoodInfo, noteFor, noteSaid,
+  patchProjectSettings, readFilmFile, readPartFilm, readProjectFilm, readProjectSettings, restoreLastGoodFilm, settleProjectFilm, studioWrote, writePartFilm,
 } from './lib/film-core.mjs';
 import {
   CoverFilmError, ExportError, FILM_PAGE, beginTemplateFilm, clearMainCover, FILM_PAGES, PageFactsError, PageFrameError, SavedError, bringClip, cancelPreviews, clipFiles, fitTaken, saveClip, saveGroup, captionRoutes, closePageFrames, nestedFilmSrc,
@@ -194,6 +194,7 @@ export async function poster(root, folder, width) {
  * (`probe`) and its frames (`poster`, drawn clear; `frame`, on black, a page clip's with the person's changes in it,
  * `clip` its id), drawn as an export draws them; a film in the film's sound (a compound clip's, a timeline's) as one
  * wave (`wave`). Null: Studio's own.
+ * A page's frame asked `clear` is drawn on nothing (WebP), to lie over another (Screening's strip), else on black.
  * @param {string} root
  * `look`: a clip's changes to draw a page with, when it is no clip of the film (a saved clip's picture).
  * @param {{ what: string | null, path: string, folder: string, folderOf: (root: string) => string, params: URLSearchParams,
@@ -227,7 +228,7 @@ export async function derive(root, { what, path: at, folder, folderOf, params, l
     const stage = what === 'frame' && !look?.size ? await filmStageOf(root) : null;
     const size = look?.size ?? (stage && !(stage.w === 1920 && stage.h === 1080) ? stage : null);
     const picture = await pageFrame(root, folder, at, what === 'poster' ? -1 : Number(params.get('ms')), what === 'poster' ? 480 : Number(params.get('w')),
-      /** @type {object[] | null} */ (look?.overrides ?? null), size, what === 'poster').catch(drawRefused);
+      /** @type {object[] | null} */ (look?.overrides ?? null), size, what === 'poster' || params.get('clear') === '1').catch(drawRefused);
     return { picture, changing: true };
   }
   return null;
@@ -305,11 +306,30 @@ export async function close() {
 }
 
 /**
+ * A text write of a film.html refused before it lands (plugin-hooks.mjs validateTextFile, page-text.mjs): film.html files
+ * (the project's and each timeline's) must be UTF-8 and parse as a film; anything else is refused with line numbers.
+ * @param {unknown} rel @param {unknown} text @param {{ bytewise?: boolean }} [how]
+ */
+export function validateTextFile(rel, text, { bytewise = false } = {}) {
+  if (typeof rel !== 'string' || typeof text !== 'string') return null;
+  const parts = posix.normalize(rel.replaceAll('\\', '/')).split('/');
+  if (parts[parts.length - 1]?.toLowerCase() !== FILM_FILE || parts.includes('.openfilm')) return null;
+  try {
+    if (bytewise) return { status: 415, message: `${rel} is not in UTF-8: save it as UTF-8 first` };
+    if (text.includes('\u0000')) return { status: 422, message: `${rel} has NUL bytes (often UTF-16 written as UTF-8)` };
+    if (!text.trim()) return { status: 422, message: `${rel} is empty` };
+    const { doc, problems } = readFilmFile(text);
+    return doc ? null : { status: 422, message: problems.slice(0, 5).join('\n') || `${rel} cannot be read` };
+  } catch (e) {
+    return { status: 422, message: `${rel} cannot be read: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+/**
  * What a project's page is given of its film as it opens (plugin-hooks.mjs `opened`): the film as it reads now, the
- * person's edits kept over an agent's write (film.mjs settleProjectFilm: text, rev, value, doc, problems); `filmMissing`
- * when film.html is not there (read as an empty film, see watch.mjs `film-missing`); `outer`, the project a compound
- * clip's or a cover's film is part of, which its editor goes back to. Only warm posters for films without video. Restoring an
- * editor tab must not start compatibility copies before the project card is requested.
+ * person's edits kept over an agent's write (film.mjs settleProjectFilm: text, rev, value, doc, problems); `lastGood` when
+ * it cannot be read (`{ rev, savedAt }` of the last version that did, or null); `filmMissing` when film.html is not there;
+ * `outer`, the project a compound clip's or a cover's film is part of, which its editor goes back to.
  * @param {string} root @param {{ folder: string }} context
  */
 export async function opened(root, { folder }) {
@@ -318,7 +338,7 @@ export async function opened(root, { folder }) {
   if (tracks?.some(t => t.clips.length) && !tracks.some(t => t.clips.some(c => kindOf(c) === 'video'))) warmFilmPoster(root, folder);
   const outer = await outerOf(root);
   const missing = !statSync(join(root, FILM_FILE), { throwIfNoEntry: false })?.isFile();
-  return { ...film, ...(missing ? { filmMissing: true } : {}), ...(outer ? { outer } : {}) };
+  return { ...film, ...(!film.doc ? { lastGood: await lastGoodInfo(root) } : {}), ...(missing ? { filmMissing: true } : {}), ...(outer ? { outer } : {}) };
 }
 
 /** The project a compound clip's or a cover's film (its folder `path`) is part of, the one right around it; null for one that is none's. @param {string} path */
@@ -519,6 +539,11 @@ export default (studio) => {
       const project = await studio.project(params.project);
       const view = url.searchParams.get('view');
       if (view === 'queue') return { exports: exports.list(project.id) };
+      /* those of the project's other timelines, each kept under the id it is opened as (this launch's) */
+      if (view === 'timelines') {
+        const all = await timelinesOf(timelineOuter(project.path), { nests: false });
+        return { exports: all.filter((t) => t.id !== project.id).flatMap((t) => exports.list(t.id)) };
+      }
       if (view === 'history') {
         const live = exports.list(project.id);
         const current = new Set(live.map((job) => job.id));
@@ -835,6 +860,18 @@ export default (studio) => {
       const at = await root(params.project);
       const done = await changeProjectFilm(at, (value, current) => (current.text.trim() ? null : { value }));
       return { rev: done?.rev ?? (await readProjectFilm(at)).rev };
+    },
+    /* put back the last version of this film.html that read whole (film.mjs restoreLastGoodFilm), when the file broke */
+    'POST /projects/:project/film/restore-last-good': async ({ params }) => {
+      const at = await root(params.project);
+      try {
+        const done = await restoreLastGoodFilm(at);
+        if (!done) throw new HttpError(404, 'No earlier readable version of this film.html is saved yet.');
+        return { ...done, lastGood: await lastGoodInfo(at) };
+      } catch (e) {
+        if (!(e instanceof EditError)) throw e;
+        throw new HttpError(e.kind === 'conflict' ? 409 : 422, e.message);
+      }
     },
     'POST /projects/:project/edit': async ({ req, params }) => {
       const at = await root(params.project);
