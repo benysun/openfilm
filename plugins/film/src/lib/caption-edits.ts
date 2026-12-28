@@ -11,7 +11,7 @@
  * Plain TypeScript, no React: the editor's tests import it as it is.
  */
 import {
-  CAPTION_LINE_PCT, cssRules, cueEscape, cueLayout, cuePlain, regionBox, regionSettings, vttTime, withSettings, wordSeparator, type Vtt, type VttCue,
+  CAPTION_LINE_PCT, cssRules, cueEscape, cueFrameSpan, cueLayout, cuePlain, regionBox, regionSettings, vttTime, withSettings, wordSeparator, type Vtt, type VttCue,
 } from '../../lib/captions.mjs';
 
 export type { Vtt, VttCue };
@@ -482,7 +482,10 @@ function laidOut(vtt: Vtt, cue: VttCue): CueBox {
   const regions = new Map(vtt.regions.map((b) => regionBox(b)).map((b) => [b.id, b]));
   const at = cueLayout(cue.settings, new Set(regions.keys()));
   const height = CAPTION_LINE_PCT;
-  if (at.mode === 'region') { const b = regions.get(at.region!)!; return { left: b.left, top: b.top + b.height - height, width: b.width, height }; }
+  if (at.mode === 'region') {
+    const b = regions.get(at.region!)!;
+    return { ...cueFrameSpan(at, b), top: b.top + b.height - height, height };
+  }
   if (at.mode === 'auto') return { left: at.left, top: 96 - height, width: at.width, height };
   const top = at.top ?? 100 - (at.bottom ?? 0) - height;
   return { left: at.left, top: top + (at.shift ? (at.shift / 100) * height : 0), width: at.width, height };
@@ -576,10 +579,27 @@ const norm = (prelude: string) => prelude.replace(/\s+/g, ' ').trim();
 /** A one-line block with one space inside each brace: the spaces at its ends made one, in one pass (no expression going back over them). */
 const spacedBlock = (block: string) => { const t = block.trim(); return t ? ` ${t} ` : ' '; };
 
+/** A block's parts between its semicolons, not those inside quotes or parentheses (`url(data:image/png;base64,…)`). */
+function declarationParts(block: string): string[] {
+  const out: string[] = [];
+  let depth = 0, from = 0, quote = '';
+  for (let i = 0; i < block.length; i++) {
+    const ch = block[i]!;
+    if (ch === '\\') i++;
+    else if (quote) { if (ch === quote) quote = ''; }
+    else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ';' && !depth) { out.push(block.slice(from, i)); from = i + 1; }
+  }
+  out.push(block.slice(from));
+  return out;
+}
+
 /** A rule's declarations, in order (`color: #fff; font-weight: 800` → [['color', '#fff'], …]). */
 export function declarationsOf(block: string): [string, string][] {
   const out: [string, string][] = [];
-  for (const part of block.split(';')) {
+  for (const part of declarationParts(block)) {
     const k = part.indexOf(':');
     if (k > 0) out.push([part.slice(0, k).trim().toLowerCase(), part.slice(k + 1).trim()]);
   }

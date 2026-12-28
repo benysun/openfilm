@@ -240,6 +240,12 @@ const AUDIO_METERS_POSITION_KEY = 'openfilm.viewer.audioMetersPosition';
    (shell/workbenches KEEP_CONVERSATIONS), is made again as it is shown again */
 const playheads = new Map<string, number>();
 const PLAYHEADS_MAX = 200;
+function rememberPlayhead(key: string, time: number) {
+  playheads.delete(key);
+  playheads.set(key, time);
+  if (playheads.size > PLAYHEADS_MAX) playheads.delete(playheads.keys().next().value!);
+}
+
 /** The app's commands that take the person to a place in the film: they wait for one still being read. */
 const PLACE_COMMANDS: ReadonlySet<string> = new Set(['seek', 'show-range', 'show-subtitle', 'show-box', 'show-track', 'select-clip']);
 
@@ -755,11 +761,17 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
     const was = playheadKey ? playheads.get(playheadKey) : undefined;
     if (was) seekWhenLonger.current = was;
   });
+  React.useEffect(() => {
+    if (!inFront || !conversation) return;
+    const copy = (event: Event) => {
+      const { from, to } = (event as CustomEvent).detail ?? {};
+      if (from === conversation && to) rememberPlayhead(`${projectId}\n${to}`, timeRef.current);
+    };
+    window.addEventListener('openfilm:continue-conversation', copy);
+    return () => window.removeEventListener('openfilm:continue-conversation', copy);
+  }, [inFront, conversation, projectId]);
   React.useEffect(() => () => {
-    if (!playheadKey) return;
-    playheads.delete(playheadKey);
-    playheads.set(playheadKey, timeRef.current);
-    if (playheads.size > PLAYHEADS_MAX) playheads.delete(playheads.keys().next().value!);
+    if (playheadKey) rememberPlayhead(playheadKey, timeRef.current);
   }, [playheadKey]);
   /* A page that opened for the first time says its length, as the film's spans: many at once while the playhead is
      dragged over pages not opened yet. The timeline is laid out again (every clip: layoutTracks) once for those that
@@ -6350,7 +6362,7 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
                       motionSection={motionSection}
                       clipLookOf={clipLookOf}
                       onFollow={followFile}
-                      onTrack={(block, id, apply) => {
+                      onTrack={(block, id, apply, erase) => {
                         if (!block.src || /[:\\]/.test(block.src) || block.src.split('/').some(part => !part || part.startsWith('.'))) {
                           toast.show(t('plugin.cut.media.cannotPreview')); return;
                         }
@@ -6359,7 +6371,7 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
                           path: block.src, name: block.title, dir: '', size: 0, mtimeMs: 0, kind: 'video' as const,
                         };
                         pause();
-                        setTracking({ block, file, id, apply, timeMs: player.current.time() * 1000 });
+                        setTracking({ block, file, id, apply, erase: !!erase, timeMs: player.current.time() * 1000 });
                       }}
                       {...(!previewPaused ? { visionPreview } : {})}
                       visionStatus={async (id, retry) => {
@@ -6628,6 +6640,21 @@ export function ProjectView({ projectId, conversation = null, onProject }: {
           onUse={(made) => putChangedVoice(voiceChanging, made)} onClose={() => setVoiceChanging(null)} />
       ) : null}
       {tracking ? <TrackDialog key={tracking.block.clipId} selection={tracking} projectId={projectId}
+        onEraseApply={async path => {
+          // Another editor or an agent may have changed the source while we were processing it.
+          const { block } = tracking;
+          const current = blocksRef.current.find(b => b.clipId === block.clipId);
+          const clip = filmRef.current?.tracks.flatMap(tr => tr.clips).find(c => c.id === block.clipId);
+          const duration = block.endMs - block.startMs;
+          if (!clip || !current || current.src !== block.src || current.inMs !== block.inMs ||
+              current.endMs - current.startMs !== duration || current.speed !== block.speed ||
+              current.reverse !== block.reverse || JSON.stringify(current.curve) !== JSON.stringify(block.curve))
+            return t('plugin.cut.timeline.editFail');
+          if (lockedSelectionRef.current.has(clip.id)) return t('plugin.cut.timeline.trackLocked');
+          const plan = replaceClip(clip, duration, { path, kind: 'video' });
+          if ('error' in plan || plan.shortMs) return t('plugin.cut.timeline.editFail');
+          return edit([{ op: 'props', edits: plan.edits.map(e => ({ clip: clip.id, ...e })) }], 'history.stepReplaced|' + clip.id);
+        }}
         sources={mediaSources} fps={exactRate(projectFps)} onClose={() => setTracking(null)} /> : null}
       {reselectSetup ? (
         <ReselectDialog key={reselectSetup.block.clipId} block={reselectSetup.block} window={reselectSetup.w} bounds={reselectSetup.bounds}

@@ -30,6 +30,9 @@ interface Native {
   previewResumed(): void;
   hello(): Promise<{ previewPaused: boolean; flavor: string; version: string; ffmpeg: unknown; update: unknown; chatOpen: boolean; chatWidth: number; chatMin: number; studioMin: number; fullScreen: boolean }>;
   pathForFile(file: File): string;
+  chatFile(path: string, action: 'check'): Promise<boolean | 'outside'>;
+  chatFile(path: string, action: 'open'): Promise<boolean | 'browser-off'>;
+  chatFile(path: string, action: 'copy' | 'reveal'): Promise<boolean>;
   revealPath(path: string): Promise<void>;
   pickFolder(options?: { title?: string; button?: string; at?: string }): Promise<string | null>;
   pickFiles(options?: { title?: string; button?: string }): Promise<string[]>;
@@ -58,7 +61,7 @@ interface Native {
   skills: Record<string, (...args: never[]) => Promise<unknown>>;
   prefs: { get(): Promise<AppPrefs>; set(next: Partial<AppPrefs>): Promise<unknown>; onChange(listener: Listener<AppPrefs>): Stop };
   saveLayout(layout: { chatOpen: boolean; chatWidth: number }): void;
-  setTheme(theme: Theme): void;
+  setTheme(theme: Theme | 'system'): void;
   setLanguage(language: string): void;
   onFullScreen(listener: Listener<boolean>): Stop;
   zoomFactor(): number;
@@ -211,13 +214,15 @@ const root = document.documentElement;
 const themeOf = (): Theme => (root.dataset.theme === 'dark' ? 'dark' : 'light');
 const theme = signal<Theme>(themeOf());
 const language = signal(root.lang || 'en');
+/* A choice of System must reach Electron even when it currently resolves to the same colour. */
+const sendTheme = () => native.setTheme(root.dataset.themeMode === 'system' ? 'system' : themeOf());
 new MutationObserver(() => {
   if (themeOf() !== theme.get()) theme.set(themeOf());
+  sendTheme();
   if ((root.lang || 'en') !== language.get()) language.set(root.lang || 'en');
-}).observe(root, { attributes: true, attributeFilter: ['data-theme', 'lang'] });
+}).observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-theme-mode', 'lang'] });
 /* the window behind the page, and the system's menus and dialogs, take the same theme */
-native.setTheme(theme.get());
-theme.on((next) => native.setTheme(next));
+sendTheme();
 /* and the app keeps the language, for the window it shows before the page (an update installed at launch) */
 native.setLanguage(language.get());
 language.on((next) => native.setLanguage(next));
@@ -533,7 +538,7 @@ const asks = signal<HostAsk[]>([]);
 let answerAsk: (id: string, allow: boolean, feedback?: string) => void = () => {};
 
 /* ── Settings → Developer (kept by the app): Studio switches it, the chat shows each turn's log and changes by it ── */
-interface AppPrefs { developer: boolean; changes: boolean; notify?: boolean; notifyExports?: boolean; tray?: boolean }
+interface AppPrefs { agentWaitMinutes?: number; developer: boolean; changes: boolean; notify?: boolean; notifyExports?: boolean; tray?: boolean }
 const developerOf = (prefs: AppPrefs) => ({ logs: prefs.developer === true, changes: prefs.changes !== false });
 const developer = {
   get: async () => developerOf(await native.prefs.get()),
@@ -741,6 +746,11 @@ export const host: StudioHost = {
   connectors: native.connectors,
   asks: { show: (list, answer) => { answerAsk = answer; asks.set(list); } },
   developer,
+  agentWait: {
+    get: async () => (await native.prefs.get()).agentWaitMinutes ?? 15,
+    set: (agentWaitMinutes: number) => native.prefs.set({ agentWaitMinutes }),
+    onChange: (listener: Listener<number>) => native.prefs.onChange((prefs) => listener(prefs.agentWaitMinutes ?? 15)),
+  },
   notifications,
   ...(native.platform === 'darwin' ? { exportNotifications: notificationPreference('notifyExports') } : {}),
   ...(native.platform === 'win32' ? { tray } : {}),
@@ -880,6 +890,7 @@ export const ready = hello.then((h) => {
   bridgeVersion: '1',
   platform: native.platform,
   pathForFile: native.pathForFile,
+  chatFile: native.chatFile,
   revealPath: native.revealPath,
   /* the composer's Add folder */
   pickFolder: native.pickFolder,

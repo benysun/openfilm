@@ -72,6 +72,7 @@ import { exportDockProgress, keepAwake } from './keep-awake.mjs';
 import { studioRestarts } from './studio-restart.mjs';
 import { PROTOCOL, createLinks, linkFromArgv, schemeOf } from './deep-links.mjs';
 import { createBrowser } from './browser.mjs';
+import { actOnChatFile, previewScheme } from './chat-file.mjs';
 import { browserUpdates } from './browser-updates.mjs';
 import { createBrowserDoor } from './browser-door.mjs';
 import { registerLibrarySites, SITES } from './library-sites.mjs';
@@ -281,7 +282,7 @@ const KEEP_PAGES = 3;
 const GONE_TOGETHER_MS = 150;
 protocol.registerSchemesAsPrivileged([{ scheme: accountScheme, privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
-} }]);
+} }, previewScheme]);
 /** @type {Awaited<ReturnType<typeof startWindowStudio>> | null} */
 let studio = null;
 let accountPages;
@@ -1080,6 +1081,15 @@ const CONNECTOR_ASK = {
   ko: { message: '에이전트가 {name}에서 「{tool}」을(를) 쓰도록 허용할까요?', detail: '{name}에 있는 내용이 바뀔 수 있습니다.', once: '이번만 허용', always: 'OpenFilm이 열려 있는 동안 허용', no: '허용 안 함' },
   es: { message: '¿Dejar que el agente use «{tool}» en {name}?', detail: 'Puede cambiar lo que tienes en {name}.', once: 'Permitir una vez', always: 'Permitir mientras OpenFilm esté abierto', no: 'No permitir' },
 };
+/* A nonstandard Blender installation is chosen here, never by a path supplied by the renderer or an agent. */
+const LOCATE_BLENDER = {
+  en: { title: 'Select Blender {min} or later', check: 'Check version', message: 'Run this copy of Blender with --version? Only continue if you trust this installation.' },
+  'zh-CN': { title: '选择 Blender {min} 或更高版本的应用程序', check: '检查版本', message: '将运行所选的 Blender 并传入 --version 检查版本。请确认这是你信任的安装。' },
+  ja: { title: 'Blender {min} 以降を選択', check: 'バージョンを確認', message: '選んだ Blender を --version 付きで実行します。信頼できる場合のみ続行してください。' },
+  ko: { title: 'Blender {min} 이상 선택', check: '버전 확인', message: '선택한 Blender를 --version 옵션으로 실행합니다. 신뢰할 수 있는 경우에만 계속하세요.' },
+  es: { title: 'Selecciona Blender {min} o posterior', check: 'Comprobar versión', message: 'Se ejecutará Blender con --version. Continúa solo si confías en esta instalación.' },
+};
+
 /* the person's yes to a connector on this computer (connectors.mjs confirmLocal): what its entry says the agent may
    do in the app, else what OpenFilm runs */
 const CONNECTOR_LOCAL = {
@@ -1099,8 +1109,10 @@ const unseal = (data) => {
 
 /** The page's theme (Studio's), for the window behind it and the system's menus and dialogs. */
 function setTheme(next) {
-  theme = next === 'dark' ? 'dark' : 'light';
-  nativeTheme.themeSource = theme;
+  /* Forcing the resolved colour here would freeze prefers-color-scheme in every page. */
+  const source = next === 'system' || next === 'dark' ? next : 'light';
+  if (nativeTheme.themeSource !== source) nativeTheme.themeSource = source;
+  theme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
   win?.setBackgroundColor(BACKGROUND[theme]);
   for (const v of views.values()) v.setBackgroundColor(BACKGROUND[theme]);
   if (windows) win?.setTitleBarOverlay?.(overlayColours(theme));
@@ -1932,6 +1944,25 @@ async function start() {
   ipcMain.handle('desktop:web:look', (event, address) => (fromPage(event) && browser && typeof address === 'string' ? browser.look(address.slice(0, 4000)) : null));
   ipcMain.on('desktop:web:look-away', (event) => { if (fromPage(event)) browser?.lookAway(); });
   ipcMain.handle('desktop:web:picture', (event, address, page) => (fromPage(event) && browser && typeof address === 'string' ? browser.picture(address.slice(0, 4000), String(page ?? '').slice(0, 4000)) : null));
+  // Links in the same reply share only an in-flight lookup. Re-read the project on each user action.
+  const checking = new Map();
+  browserHandle('desktop:chat-file', async (projectId, { path, action }) => {
+    if (action === 'check' && !checking.has(projectId)) {
+      checking.set(projectId, navigationProject(projectId).finally(() => checking.delete(projectId)));
+    }
+    const project = await (action === 'check' ? checking.get(projectId) : navigationProject(projectId));
+    return actOnChatFile(project, path, action, {
+      browserOn,
+      copy: file => clipboard.writeText(file),
+      reveal: file => shell.showItemInFolder(file),
+      open: (id, root, name) => {
+        const page = views.get(tabs?.byProject(id)?.id)?.webContents;
+        if (!page || page.isDestroyed() || !browser?.openFile(id, root, name)) return false;
+        page.send('desktop:browser:show', { projectId: id });
+        return true;
+      },
+    });
+  });
   browserHandle('desktop:browser:state', (projectId) => browser.state(projectId));
   browserHandle('desktop:browser:open', (projectId, { text }) => browser.open(projectId, typeof text === 'string' ? text.slice(0, 4000) : null));
   browserHandle('desktop:browser:go', (projectId, opts) => browser.go(projectId, tabId(opts), String(opts.text ?? '').slice(0, 4000)));
@@ -2002,6 +2033,21 @@ async function start() {
     },
     /* a connector on this computer: its program runs with what a terminal's would (the login shell's PATH: uv, Homebrew) */
     env: () => env,
+    locateBlender: async (min) => {
+      const language = appLanguage(state.language, app.getPreferredSystemLanguages());
+      const words = LOCATE_BLENDER[language] ?? LOCATE_BLENDER.en;
+      const ext = process.platform === 'win32' ? 'exe' : process.platform === 'darwin' ? 'app' : null;
+      const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+        title: words.title.replace('{min}', min), properties: ['openFile'],
+        ...(ext ? { filters: [{ name: 'Blender', extensions: [ext] }] } : {}),
+      });
+      if (canceled || !filePaths[0]) return null;
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question', title: PRODUCT_NAME, message: words.message, detail: filePaths[0],
+        buttons: [words.check, (CONNECTOR_LOCAL[language] ?? CONNECTOR_LOCAL.en).no], defaultId: 1, cancelId: 1, noLink: true,
+      });
+      return response === 0 ? filePaths[0] : null;
+    },
     /* and runs only once the person said yes, to what its entry says the agent may do in the app */
     confirmLocal: async ({ app: name, consent, command, installs }) => {
       const language = appLanguage(state.language, app.getPreferredSystemLanguages());
@@ -2093,6 +2139,7 @@ async function start() {
       ...(env.OPENFILM_SHARED_HOME ? { OPENFILM_SHARED_HOME: env.OPENFILM_SHARED_HOME } : {}),
     },
     harness: async (id) => roster?.harness(id) ?? null,
+    agentWaitMinutes: () => readPreferences(DATA).agentWaitMinutes,
     /* Developer mode: an agent whose own record lacks what its model got logs it here (agent-logs.mjs) */
     logDir: () => (readPreferences(DATA).developer ? join(DATA, 'agent-logs') : null),
     /* each session's skills: its maker's, OpenFilm's, and of the person's own those let in (agent-skills.mjs) */

@@ -31,13 +31,13 @@ export function usePluginsOn(id: string | null): readonly string[] {
 
 /**
  * What the workbench `name` takes from others (`provide`), while the component is there; its functions as the latest
- * render gave them, and the files it shows (`opens`) as the render gave them.
+ * render gave them, and the files it shows (`opens`) as the render gave them. Pass null for a page kept behind another.
  */
-export function useProvide(name: string, workbench: Workbench): void {
+export function useProvide(name: string | null, workbench: Workbench): void {
   const latest = React.useRef(workbench);
   latest.current = workbench;
   const opens = workbench.opens?.join('\n');
-  React.useEffect(() => provide(name, {
+  React.useEffect(() => name == null ? undefined : provide(name, {
     add: (paths, options) => latest.current.add?.(paths, options),
     command: (command) => latest.current.command?.(command),
     settle: () => latest.current.settle?.(),
@@ -111,6 +111,7 @@ export { ConversationScope, usePageInFront } from '@/lib/page-front';
 export { usePartTabs } from '@/lib/part-tabs';
 /** The library's index and what the person added (`useLibraryIndex`, `useLibraryAdded`); a recording made (`useRecorder`); the sound of the library playing now (`useAssetPlaybackKey`). */
 export { useLibraryAdded, useLibraryIndex } from '@/lib/library';
+export { useLibraryWall } from '@/lib/library-wall';
 /** A filter of the person's own, by what a film calls it (its table of colors, read from their library): it is in no index. */
 export { useOwnFilter } from '@/lib/own-look';
 export { useRecorder } from '@/components/RecordPane';

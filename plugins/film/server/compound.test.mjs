@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clipSpan, playedAt } from '../lib/film-doc.mjs';
+import { clipSpan, filmHtml, playedAt, readFilmFile } from '../lib/film-doc.mjs';
 import { curveAverage } from '../lib/speed-curve.mjs';
 import { applyOps } from './ops.mjs';
 import { compoundFolder, compoundOf, dissolvedOf, reverseTrimSource, srcInto, srcOutOf } from './compound.mjs';
@@ -66,6 +66,71 @@ test('a compound clip taken apart: its clips back where it plays them, cut to it
   assert.deepEqual(cut.tracks.slice(0, 2).map((t) => t.clips.map((c) => [c.id, c.at ?? 0, c.time])), [
     [['title', 1, [0.5, 2.5]]], [['a', 1, [1.5, 3.5]]],
   ]);
+});
+
+test('hidden and muted tracks: their clips stay so in a compound clip, and out of it', () => {
+  const clip = (id) => ({ id, src: `assets/${id}.mp4`, time: [0, 4] });
+  const shown = (value) => value.tracks.map((t) => [t.clips.map((c) => c.id).join(), Boolean(t.hidden), Boolean(t.muted)]);
+  const all = { a: 4, b: 4, c: 4 };
+  const grouped = (tracks, ids) => {
+    const value = { stage: { w: 1920, h: 1080 }, tracks };
+    const made = compoundOf(value, ids, all, 'parts/compound-1');
+    const held = applyOps(structuredClone(value), made.ops);
+    const back = applyOps(structuredClone(held), dissolvedOf(held, 'compound-1', made.film, 'parts/compound-1'));
+    return { part: shown(made.film), held: shown(held), back: shown(back) };
+  };
+  const a = { clips: [clip('a')] }, b = { clips: [clip('b')], muted: true }, c = { clips: [clip('c')], hidden: true };
+  /* one heard, one muted, one hidden: each said by its own track in the compound clip's film */
+  assert.deepEqual(grouped([a, b, c], ['a', 'b', 'c']), {
+    part: [['a', false, false], ['b', false, true], ['c', true, false]],
+    held: [['compound-1', false, false]],
+    back: [['a', false, false], ['b', false, true], ['c', true, false]],
+  });
+  /* the first one's track muted: the compound clip is not put on it, or the other would go silent */
+  assert.deepEqual(grouped([b, a], ['a', 'b']), {
+    part: [['b', false, true], ['a', false, false]],
+    held: [['compound-1', false, false]],
+    back: [['b', false, true], ['a', false, false]],
+  });
+  /* all of them muted: it stays on the muted track, and that track unmuted is heard again */
+  assert.deepEqual(grouped([b, { ...a, muted: true }], ['a', 'b']), {
+    part: [['b', false, false], ['a', false, false]],
+    held: [['compound-1', false, true]],
+    back: [['b', false, true], ['a', false, true]],
+  });
+  /* A clip in the way opens another track with the same shared mute. */
+  assert.deepEqual(grouped([{ clips: [clip('b'), { ...clip('c'), at: 3 }], muted: true }], ['b']), {
+    part: [['b', false, false]],
+    held: [['compound-1', false, true], ['c', false, true]],
+    back: [['b', false, true], ['c', false, true]],
+  });
+});
+
+test('a new compound track carries each shared flag independently and keeps its film measurable', () => {
+  const clip = (id) => ({ id, src: id + '.mp4', time: [0, 4] });
+  const flags = (t) => [!!t.hidden, !!t.muted];
+  const read = (value) => readFilmFile(filmHtml(value)).value;
+  for (const [common, other] of [['hidden', 'muted'], ['muted', 'hidden']]) {
+    const value = { stage: { w: 1920, h: 1080 }, tracks: [
+      { clips: [clip('a')], [common]: true, [other]: true },
+      { clips: [clip('b')], [common]: true },
+    ] };
+    const folder = 'parts/group';
+    const made = compoundOf(value, ['a', 'b'], { a: 4, b: 4 }, folder);
+    const inner = read(made.film);
+    const held = read(applyOps(structuredClone(value), made.ops));
+    /* Only visible tracks contribute to the nested film's duration (timeline.mjs). */
+    const length = Math.max(0.001, ...inner.tracks.filter((t) => !t.hidden)
+      .flatMap((t) => t.clips.map((c) => (c.at ?? 0) + clipSpan(c, 4).length)));
+    assert.equal(clipSpan(held.tracks[0].clips[0], length).length, 4);
+    assert.deepEqual(flags(held.tracks[0]), flags({ [common]: true }));
+    assert.deepEqual(inner.tracks.map(flags), [flags({ [other]: true }), flags({})]);
+    const back = read(applyOps(structuredClone(held), dissolvedOf(held, 'group', inner, folder)));
+    assert.deepEqual(back.tracks.map(flags), value.tracks.map(flags));
+    const shown = applyOps(held, [{ op: 'track', track: 0, field: common, value: false }]);
+    const unpacked = applyOps(shown, dissolvedOf(shown, 'group', inner, folder));
+    assert.deepEqual(unpacked.tracks.map(flags), inner.tracks.map(flags));
+  }
 });
 
 test('a compound clip at a speed taken apart: its clips play as it played them', () => {
@@ -153,6 +218,77 @@ test('a clip of its film whose name is taken here gets another, its keyframes re
   assert.equal(again.id, 'title-2');
   assert.equal(again.style, 'animation: title-2--scale 1s linear both');
   assert.ok(back.keyframes['title-2--scale']);
+});
+
+test('keyframes the clips of its film share get another name when the film has others by theirs', () => {
+  const rise = '0% { translate: 0 80px }', grow = '0% { scale: .5 }';
+  const style = 'opacity: .9; animation: rise 1s ease-out both, title--scale 2s linear both';
+  const inner = {
+    stage: { w: 1920, h: 1080 },
+    tracks: [
+      { clips: [{ id: 'title', src: '../../title.html', at: 0, time: [0, 3], style }] },
+      { clips: [{ id: 'note', src: '../../note.html', at: 0, time: [0, 3], style: 'animation: rise 2s both' }] },
+    ],
+    keyframes: { rise, 'title--scale': '0% { scale: 1 }' },
+  };
+  const outer = (keyframes) => ({
+    stage: { w: 1920, h: 1080 },
+    tracks: [{ clips: [
+      { id: 'group', src: 'parts/group/film.html', at: 0 },
+      { id: 'own', src: 'own.html', at: 5, time: [0, 2], style: 'animation: rise 1s both' },
+    ] }],
+    keyframes,
+  });
+  const apart = (value) => {
+    const back = applyOps(structuredClone(value), dissolvedOf(value, 'group', inner, 'parts/group'));
+    const styles = Object.fromEntries(back.tracks.flatMap((track) => track.clips.map((clip) => [clip.id, clip.style])));
+    return { styles, keyframes: back.keyframes };
+  };
+
+  const other = apart(outer({ rise: grow, 'rise-2': '0% { opacity: 0 }' }));
+  assert.equal(other.keyframes.rise, grow, 'the film keeps its own');
+  assert.equal(other.keyframes['rise-3'], rise);
+  assert.equal(other.styles.own, 'animation: rise 1s both');
+  assert.equal(other.styles.title, 'opacity: .9; animation: rise-3 1s ease-out both, title--scale 2s linear both');
+  assert.equal(other.styles.note, 'animation: rise-3 2s both');
+
+  /* the same ones, as in a film the clip was made in: no copy */
+  const same = apart(outer({ rise }));
+  assert.deepEqual(Object.keys(same.keyframes).sort(), ['rise', 'title--scale']);
+  assert.equal(same.styles.note, 'animation: rise 2s both');
+});
+
+function apartWithRise(style, extra = {}) {
+  const stage = { w: 1920, h: 1080 };
+  const inner = {
+    stage, tracks: [{ clips: [{ id: 'title', src: '../../title.html', at: 0, time: [0, 3], style }] }],
+    keyframes: { rise: '0% { scale: 0 }', ...extra },
+  };
+  const outer = {
+    stage, tracks: [{ clips: [
+      { id: 'group', src: 'parts/group/film.html', at: 0 },
+      { id: 'title', src: 'title.html', at: 5, time: [0, 2], style: 'animation: rise 1s both' },
+    ] }],
+    keyframes: { rise: '0% { opacity: 0 }' },
+  };
+  return applyOps(outer, dissolvedOf(outer, 'group', inner, 'parts/group'));
+}
+
+test('renaming a shared animation leaves a numbered animation of the same film alone', () => {
+  const back = apartWithRise('animation: rise 1s both, rise-2 2s both', { 'rise-2': '0% { rotate: 60deg }' });
+  assert.equal(back.tracks[0].clips[0].style, 'animation: rise-3 1s both, rise-2 2s both');
+  assert.equal(back.keyframes['rise-3'], '0% { scale: 0 }');
+  assert.equal(back.keyframes['rise-2'], '0% { rotate: 60deg }');
+  assert.equal(back.keyframes.rise, '0% { opacity: 0 }');
+});
+
+test('renaming animations preserves later CSS overrides and unrelated text', () => {
+  const back = apartWithRise('animation: rise 1s steps(3, end), title--scale 2s both; animation-duration: 4s; color: var(--title--ink)', {
+    'title--scale': '0% { scale: .5 }',
+  });
+  const clip = back.tracks[0].clips[0];
+  assert.equal(clip.style, 'animation: rise-2 1s steps(3, end), title-2--scale 2s both; animation-duration: 4s; color: var(--title--ink)');
+  assert.equal(back.keyframes['title-2--scale'], '0% { scale: .5 }');
 });
 
 test('a compound clip\'s folder is read from its source at once, however it is made', () => {

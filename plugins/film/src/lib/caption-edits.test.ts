@@ -81,6 +81,14 @@ test('the look: a rule read, set, a property taken out, the rule gone when empty
   assert.deepEqual(cueRule(readVtt(text), '::cue(#a)'), { 'font-weight': '800', color: '#2bf06a' }, 'read back as written');
 });
 
+test('a look set on a rule keeps its values with a semicolon inside quotes or url()', () => {
+  const picture = 'url(data:image/png;base64,iVBORw0KGgo=)';
+  const font = '"Odd; \\" name", sans-serif';
+  const v = withIds(readVtt(`WEBVTT\n\nSTYLE\n::cue { background-image: ${picture}; font-family: ${font}; color: #fff; }\n\na\n00:00:00.000 --> 00:00:01.000\nOne\n`));
+  assert.deepEqual(cueRule(v, '::cue'), { 'background-image': picture, 'font-family': font, color: '#fff' });
+  assert.equal(setCueRule(v, '::cue', { color: '#ffd400' }).styles[0], `::cue { background-image: ${picture}; font-family: ${font}; color: #ffd400; }`);
+});
+
 test('moved on the picture: every cue of one region moves the region; a cue alone is placed by its bottom and middle', () => {
   const v = withIds(readVtt('WEBVTT\n\nREGION\nid:main\nwidth:100%\nlines:3\nregionanchor:50%,100%\nviewportanchor:50%,94%\n\na\n00:00:00.000 --> 00:00:01.000 region:main align:center\nOne\n\nb\n00:00:01.000 --> 00:00:02.000 region:main align:center\nTwo\n'));
   const all = placeCues(v, null, -30, -44);
@@ -90,6 +98,14 @@ test('moved on the picture: every cue of one region moves the region; a cue alon
   assert.equal(one.cues[0]!.settings, 'region:main align:center');
   assert.equal(one.cues[1]!.settings, 'line:54%,end position:50%,center size:40% align:center', 'where it was drawn, moved up');
   assert.equal(placeCues(one, new Set(['b']), 0, 70, new Map([['b', { left: 30, top: 48, width: 40, height: 6 }]])).cues[1]!.settings.split(' ')[0], 'line:100%,end', 'kept on the frame');
+});
+
+test('moving or resizing one cue out of a region uses its position within that region', () => {
+  const v = withIds(readVtt('WEBVTT\n\nREGION\nid:low\nwidth:50%\nviewportanchor:25%,90%\n\na\n00:00.000 --> 00:01.000 region:low size:100% position:30%,line-left align:start\nOne\n'));
+  const ids = new Set(['a']);
+  // The cue spans 40% to 75% of the frame. Its centre is 57.5%.
+  assert.equal(placeCues(v, ids, 2, -5).cues[0]!.settings, 'line:85%,end position:59.5%,center size:35% align:start');
+  assert.equal(resizeCues(v, ids, 30).cues[0]!.settings, 'line:90%,end position:57.5%,center size:30% align:start');
 });
 
 test('texts are cut at a word, or between characters, never before a closing mark', () => {

@@ -255,6 +255,16 @@ export function codexDeveloperInstructions(toml) {
   return text.trim() || null;
 }
 
+// The official video tools run inside Codex. ACP only carries the prompt and tool activity.
+// Look them up at the point of use. The adapter can publish its skill list before apps finish loading.
+const CODEX_VIDEO = [
+  'For questions or edit decisions about what happens or is heard in a selected video, prefer Codex’s official Video Understanding skill (video-tool:video-understanding) when available.',
+  'Discover the official video_understanding.get_metadata and video_understanding.video_view tools in Codex, even if the skill has not appeared yet.',
+  'A local file can be uploaded in full even for metadata. Before sending it, tell the person and get permission for that file unless already granted. Respect local-only requests. Never send unrelated files.',
+  'Reuse the video reference. Inspect time ranges with video_view, using both frames and audio when relevant and the model accepts audio. Report timing and only claim sounds you received.',
+  'If unavailable, declined or unsuccessful, use the usual OpenFilm film look, waveform and transcript workflow. Keep frame-accurate checks, renders and mechanical trims local.',
+].join(' ');
+
 /**
  * What Codex's adapter starts Codex with on top of its config.toml (CODEX_CONFIG): the app's instructions after the
  * person's own (`theirs`), and the PATH the session has (`path`), kept for each command. Codex runs a command after
@@ -262,9 +272,9 @@ export function codexDeveloperInstructions(toml) {
  * app's; the PATH its config sets is kept. A dotted key leaves the rest of their shell_environment_policy as it is.
  * Not on Windows, which has no such snapshot.
  */
-export function codexSessionConfig(instructions, { theirs = null, path, platform = process.platform }) {
+export function codexSessionConfig(instructions, { theirs = null, path, platform = process.platform, video = true }) {
   return {
-    developer_instructions: theirs ? `${theirs}\n\n${instructions}` : instructions,
+    developer_instructions: [theirs, instructions, video && CODEX_VIDEO].filter(Boolean).join('\n\n'),
     ...(platform === 'win32' ? {} : { 'shell_environment_policy.set.PATH': path }),
   };
 }
@@ -1241,6 +1251,12 @@ const CLIENT_INFO = { name: 'openfilm-desktop', title: 'OpenFilm', version: '0.1
 
 /** How long an agent may wait on its model with nothing coming before the turn is stopped. */
 const MODEL_STALL_MS = 5 * 60_000;
+/** The wait for one agent. Claude Code's adapter says nothing while a model thinks without showing it
+ *  (thinking.display 'omitted'), so a long thought looks like a blocked connection: it gets longer.
+ *  @param {{ adapter?: unknown }} spec */
+export const stallLimit = (spec) => spec.adapter === AGENTS.claude.adapter ? 15 * 60_000 : MODEL_STALL_MS;
+/** Checks further apart than this were not late: the computer slept. */
+const SLEPT_MS = 60_000;
 
 /** Where an agent says it is in its turn (CodeBuddy's `codebuddy.ai/agentPhase`: model_requesting, retrying…), or null. */
 export function agentPhase(update) {
@@ -1521,13 +1537,16 @@ export class AgentSession {
    *           onUpdate?: (update: any) => void, onPermission?: (params: any) => Promise<string | null>,
    *           onQuestion?: (ask: { message: string, toolCallId: string | null, questions: any[] }) => Promise<Record<string, { label?: string, text?: string }> | null>,
    *           onExit?: (info: { code: number | null, stderr: string }) => void,
+   *           agentWaitMinutes?: () => number, remindMs?: number,
+   *           onWait?: (wait: { waitId: string, step: string, waitedMs: number, timeoutMs: number, agentLabel: string } | null) => void,
    *           onStall?: (info: { step: string, waitedMs: number, timeoutMs: number, agentLabel: string }) => void,
    *           onSend?: (sent: { prompt: any[], _meta?: any }) => void, stallMs?: number, answerOnly?: boolean, forget?: boolean }} opts
    * `onSend` hears each message as it goes to the agent, whole (the app's words before the first one's, for an agent
    * told them there); `opened`, once started, says what it was started and opened with.
    * `skills`: the session has its maker's skills and MCP servers, OpenFilm's skills, and of the person's own only those
    * let in (`allowed`, `mcpAllowed`), each agent told by its own switch (agent-skills.mjs); `opened.skills` says how.
-   * `stallMs`: how long the agent may wait on its model with nothing coming (MODEL_STALL_MS) before the turn is stopped.
+   * Desktop chat warns before stopping a silent request. A zero limit leaves it to the user.
+   * Headless and one-off calls retain their own stallLimit. Tests can shorten either timer.
  * `answerOnly`: it may only answer (Studio's own questions): every permission it asks is refused, even what the app
  * lets every agent do.
    * `forget`: a session only for the app's own use (a check, Studio's question), never the person's conversation: it
@@ -1540,6 +1559,7 @@ export class AgentSession {
     if (!isChatAgent(opts.agent)) throw new Error(`Unknown agent: ${String(opts.agent)}`);
     if (HARNESS_AGENTS.includes(opts.agent) && !opts.harness) throw Object.assign(new Error('Connect this agent in Settings → Agents first.'), { code: 'not-ready' });
     this.opts = opts;
+    this.modelWait = null;
     /* the app's own agent runs Pi (pi-agent.mjs), the person's their own program through its adapter */
     this.spec = HARNESS_AGENTS.includes(opts.agent) ? { label: opts.agent === 'openfilm' ? 'OpenFilm' : 'Own key', env: () => ({}) } : AGENTS[opts.agent];
     this.sessionId = null;
@@ -1560,6 +1580,11 @@ export class AgentSession {
       this.step = null;
       return info;
     } catch (e) {
+      // The model picker and chat can both be refused before a prompt. Leave a pending sign-in probe
+      // to cache its own answer, but never reuse an earlier success after an explicit refusal.
+      if (this.opts.agent === 'codebuddy' && e?.code === 'sign-in' && (!this.opts.forget || asked.get('codebuddy')?.signedIn)) {
+        noteSignedOut(this.opts.agent);
+      }
       throw await this.explain(antigravityTooOld(this.opts.agent, this.cli?.path, codexTooOld(this.opts.agent, this.cli?.path, e)));
     }
   }
@@ -1649,7 +1674,7 @@ export class AgentSession {
     if (this.spec.adapter === AGENTS.codex.adapter) {
       this.ownLogs = shell.CODEX_HOME || join(homedir(), '.codex');
       const theirs = codexDeveloperInstructions(codexConfigText(shell));
-      env.CODEX_CONFIG = JSON.stringify(mergeConfig(codexSessionConfig(guidance, { theirs, path }), skills?.codexConfig ?? {}));
+      env.CODEX_CONFIG = JSON.stringify(mergeConfig(codexSessionConfig(guidance, { theirs, path, video: !this.opts.answerOnly && !this.opts.forget }), skills?.codexConfig ?? {}));
     }
     /* the others have no place for it: the message that tells the whole context carries it (prompt) */
     this.guidance = harness || this.spec.systemPrompt ? null : guidance;
@@ -1674,6 +1699,7 @@ export class AgentSession {
     const stream = acp.ndJsonStream(Writable.toWeb(this.child.stdin), Readable.toWeb(this.child.stdout));
     this.conn = acp.client({ name: 'openfilm-desktop' })
       .onRequest(acp.methods.client.session.requestPermission, async (ctx) => {
+        this.clearModelWait();
         this.asking = (this.asking ?? 0) + 1;
         try {
           /* a session that may only answer is never given a permission, not even what every agent is let do */
@@ -1683,6 +1709,7 @@ export class AgentSession {
         } finally { this.asking -= 1; this.heard = this.lastVisible = Date.now(); }
       })
       .onRequest(acp.methods.client.elicitation.create, async (ctx) => {
+        this.clearModelWait();
         this.asking = (this.asking ?? 0) + 1;
         try {
           const questions = formQuestions(ctx.params);
@@ -1704,6 +1731,7 @@ export class AgentSession {
         this.heard = Date.now();
         const phase = agentPhase(update);
         if (phase) this.phase = phase;
+        if (this.modelWait && (this.phase !== null || SPOKE.has(update?.sessionUpdate))) this.clearModelWait();
         if (this.replaying) return;
         /* its conversation compacted: what it was told of OpenFilm may be gone from what its model has (prompt) */
         if (compactedBy(update)) { this.compacted = true; this.keepTold(null); }
@@ -1826,6 +1854,20 @@ export class AgentSession {
     else this.told.forget(this.opts.agent, this.sessionId);
   }
 
+  /** Continue only this silent interval, even if the same session is reused for another message. */
+  keepWaiting(waitId) {
+    if (!this.modelWait || this.modelWait.waitId !== waitId || !this.modelWait.timeoutMs) return false;
+    this.modelWait = { ...this.modelWait, timeoutMs: 0 };
+    this.opts.onWait?.(this.modelWait);
+    return true;
+  }
+
+  clearModelWait() {
+    if (!this.modelWait) return;
+    this.modelWait = null;
+    this.opts.onWait?.(null);
+  }
+
   /**
    * Send a message; resolves with the stopReason when the turn ends. Everything on the way comes from onUpdate.
    * `turnId`: the app's own agent writes each request to its model in that turn's log (chat-store.mjs).
@@ -1869,25 +1911,41 @@ export class AgentSession {
     this.activeTools = this.opts.harness ? null : new Set();
     let stalled = false;
     let stallInfo = null;
-    const stallMs = this.opts.stallMs ?? MODEL_STALL_MS;
+    /* Read the preference on every prompt, including a reused session. Pi has its own idle policy. */
+    const interactive = !this.opts.harness && !!this.opts.onWait;
+    const stallMs = this.opts.stallMs ?? (interactive ? (this.opts.agentWaitMinutes?.() ?? 15) * 60_000 : stallLimit(this.spec));
+    const remindMs = this.opts.remindMs ?? MODEL_STALL_MS;
     let giveUp = () => {};
     const gaveUp = new Promise((_, fail) => { giveUp = fail; });
     gaveUp.catch(() => {});
     let graceTimer = null;
+    let checked = Date.now();
     const watch = this.opts.harness ? null : setInterval(() => {
+      /* back from sleep: the agent has the whole wait again to reconnect in */
+      if (Date.now() - checked > SLEPT_MS) {
+        this.heard = this.lastVisible = Date.now();
+        this.clearModelWait();
+      }
+      checked = Date.now();
       if (stalled || this.asking > 0) return;
       /* Trust an explicit phase. Without one, count only idle time outside tools, ignoring usage heartbeats. */
       if (this.phase === null ? this.activeTools.size > 0 : this.phase !== 'model_requesting') return;
       const waitedMs = Date.now() - (this.phase === null ? this.lastVisible : this.heard);
-      if (waitedMs < stallMs) return;
+      if (interactive && !this.modelWait && waitedMs >= remindMs && (!stallMs || remindMs < stallMs)) {
+        this.modelWait = { waitId: randomUUID(), step: this.step ?? 'session/prompt', waitedMs, timeoutMs: stallMs, agentLabel: this.spec.label };
+        this.opts.onWait?.(this.modelWait);
+        return;
+      }
+      if (!stallMs || this.modelWait?.timeoutMs === 0 || waitedMs < stallMs) return;
       stalled = true;
+      this.clearModelWait();
       stallInfo = { step: this.step ?? 'session/prompt', waitedMs, timeoutMs: stallMs, agentLabel: this.spec.label };
       this.opts.onStall?.(stallInfo);
       void this.cancel();
       /* one that does not stop when asked is left: the chat is not kept waiting on it */
       graceTimer = setTimeout(() => giveUp(stallError(this.spec.label, stallMs, stallInfo)), 10_000);
       graceTimer.unref?.();
-    }, Math.min(15_000, Math.max(50, stallMs / 4)));
+    }, Math.min(15_000, Math.max(50, Math.min(stallMs || remindMs, remindMs) / 4)));
     watch?.unref?.();
     const asking = this.conn.agent.request(acpSdk().methods.agent.session.prompt, { sessionId: this.sessionId, prompt, ...meta })
       .catch(async (e) => {
@@ -1902,7 +1960,7 @@ export class AgentSession {
       });
     const r = await Promise.race([asking, gaveUp])
       .catch((e) => { if (stalled) throw stallError(this.spec.label, stallMs, stallInfo); throw e; })
-      .finally(() => { clearInterval(watch); clearTimeout(graceTimer); this.activeTools = null; });
+      .finally(() => { clearInterval(watch); clearTimeout(graceTimer); this.activeTools = null; this.clearModelWait(); });
     /* it has what it was told now, unless it compacted its conversation meanwhile: then all again with the next */
     this.keepTold(this.compacted ? null : said?.told ?? this.wasTold);
     if (stalled && r.stopReason === 'cancelled') throw stallError(this.spec.label, stallMs, stallInfo);

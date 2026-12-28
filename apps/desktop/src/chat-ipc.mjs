@@ -20,7 +20,9 @@
  *   desktop:chat:paths     { paths } → [{ path, folder, size? } | { path, error }]   files and folders dragged in
  *   desktop:chat:unsaved   { project, except? } → [{ turnId, events }]   turns with a log and no saved record
  *   desktop:chat:snapshot  { project, turnId }     the project's files as a turn starts (file-changes.mjs), kept here
- *   desktop:chat:changes   { project, turnId, agent?, session? } → { files, cut, undoable? } | null   what the turn
+ *   desktop:chat:handoff-digest { project, turnId, fresh? }  a text handoff's initial or current project digest, or null
+ *   desktop:chat:cancel-handoff-digest { project, turnId }  stop optional verification without dropping undo
+ *   desktop:chat:changes   { project, turnId, agent?, session?, expectedDigest? } → { files, cut, projectUnchanged?, undoable? } | null   what the turn
  *                          changed in them since; those it changed are handed to Studio as they were (`turns.keep`),
  *                          which keeps them in the project's history: `undoable`, kept
  *   desktop:chat:undo      { project, turnId } → { ok, restored, missed, kept } | { ok: false, code: 'gone' | 'failed',
@@ -37,7 +39,7 @@ import { PROJECT_DIR } from 'openfilm/kernel/project-folder';
 import { RECORDED_AGENTS, agentRecordCalls, compactCalls } from './agent-records.mjs';
 import { chatDir, deleteConversation, describePaths, flushRunningTurn, keepSessions, loadChat, logFile, logPrompt, readLog, saveAttachment, saveRefImage, saveRunningTurn, saveTurn, unsavedTurns, withoutPictures } from './chat-store.mjs';
 import { loginShellVariables } from './environment.mjs';
-import { changes, dropHold, holdDir, ownChanges, snapshot, turnBefore } from './file-changes.mjs';
+import { changes, dropHold, handoffDigest, holdDir, ownChanges, snapshot, turnBefore } from './file-changes.mjs';
 
 /** a turn's requests are those its agent's record has from a moment before it began to a moment after it ended */
 const RECORD_MARGIN_MS = 1000;
@@ -60,9 +62,12 @@ export async function withAgentRecord(found, prompt = null) {
   return read?.calls.length ? { ...found, calls: withoutPictures(compactCalls(read.calls)), callsWhole: true } : found;
 }
 
+const WAIT_OPTIONS = [0, 10, 15, 30, 60];
+const DEFAULT_WAIT = 15;
+
 /**
  * The app's own preferences (`<dataDir>/preferences.json`): `developer`, each turn's log shown, and agents started with
- * their logging switches (off unless turned on); `changes`, what each turn changed, under its reply (on); `notify`, the
+ * their logging switches (off unless turned on); `agentWaitMinutes`, desktop agent idle limit (0 keeps waiting); `changes`, what each turn changed, under its reply (on); `notify`, the
  * system's notifications of a turn done, stopped or waiting while the window is not in front (off until enabled;
  * turn-notices.mjs); `tray`, × puts the window in the Windows notification area (on; tray.mjs), `trayTold`, the
  * app said so once, and `closeAsked`, the person said for good what × does (asked at ×, or set in Settings; the first
@@ -72,10 +77,11 @@ export function readPreferences(dataDir) {
   try {
     const raw = JSON.parse(readFileSync(join(dataDir, 'preferences.json'), 'utf8'));
     return {
+      agentWaitMinutes: WAIT_OPTIONS.includes(raw.agentWaitMinutes) ? raw.agentWaitMinutes : DEFAULT_WAIT,
       developer: raw.developer === true, changes: raw.changes !== false, notify: raw.notify === true,
       notifyExports: raw.notifyExports === true, tray: raw.tray !== false, trayTold: raw.trayTold === true, closeAsked: raw.closeAsked === true,
     };
-  } catch { return { developer: false, changes: true, notify: false, notifyExports: false, tray: true, trayTold: false, closeAsked: false }; }
+  } catch { return { agentWaitMinutes: DEFAULT_WAIT, developer: false, changes: true, notify: false, notifyExports: false, tray: true, trayTold: false, closeAsked: false }; }
 }
 
 /** Keep `patch` in the app's own preferences, with the rest as readPreferences gives them; returns them all. */
@@ -207,15 +213,48 @@ export function registerChatIpc(ipcMain, { trusted, projects, dataDir, reveal, t
     await turns.start?.(dir, turnId, conversation).catch((e) => log(`desktop:chat:snapshot: Studio's journal did not start: ${e.message}\n`));
     return { ok: true };
   });
-  handle('desktop:chat:changes', async ({ project: path, turnId, agent, session }) => {
+  // Optional replay checks never outlive Stop or tie up the next send on a slow drive.
+  const verifying = new Map();
+  const verify = async (dir, turnId, read) => {
+    const key = JSON.stringify([dir, turnId]);
+    const controller = new AbortController();
+    verifying.get(key)?.abort();
+    verifying.set(key, controller);
+    try { return await read(AbortSignal.any([controller.signal, AbortSignal.timeout(3000)])); }
+    finally { if (verifying.get(key) === controller) verifying.delete(key); }
+  };
+  handle('desktop:chat:cancel-handoff-digest', async ({ project: path, turnId }) => {
+    verifying.get(JSON.stringify([await project(path), turnId]))?.abort();
+  });
+  handle('desktop:chat:handoff-digest', async ({ project: path, turnId, fresh }) => {
+    const dir = await project(path);
+    return verify(dir, turnId, async (signal) => {
+      // Before the initial send use the turn's snapshot. After a failed resume take a fresh one.
+      if (fresh) {
+        try { return await handoffDigest(dir, await snapshot(dir, { kept: true, signal }), signal); }
+        catch { return null; }
+      }
+      const kept = snapshots.get(turnId);
+      return kept?.dir === dir ? handoffDigest(dir, kept.taken, signal) : null;
+    });
+  });
+  handle('desktop:chat:changes', async ({ project: path, turnId, agent, session, expectedDigest }) => {
     const dir = await project(path);
     const kept = snapshots.get(turnId);
     snapshots.delete(turnId);
     const ended = () => { void turns.end?.(dir, turnId).catch(() => {}); };
     if (!kept || kept.dir !== dir) { void dropHold(kept?.hold ?? null); ended(); return null; }
-    let found = await changes(dir, kept.taken);
+    let found = expectedDigest
+      ? await verify(dir, turnId, signal => changes(dir, kept.taken, expectedDigest, signal))
+      : await changes(dir, kept.taken);
     /* a folder too large to read whole is never undone: what lies past the reading would look added */
-    if (!found.files.length || found.cut) { void dropHold(kept.hold); ended(); return found; }
+    if (!found.files.length || found.cut) {
+      const dropped = dropHold(kept.hold);
+      ended();
+      // Unlinking updates ctime. Finish before a retry can mistake our own cleanup for a write.
+      if (found.projectUnchanged) await dropped;
+      return found;
+    }
     /* handed to Studio as the files were, kept in the project's history: undone whenever, after a restart too. What
        others wrote meanwhile (the person in Studio, another conversation) is theirs: Studio keeps the turn's own, and
        says which files those are, as they are its own */
@@ -258,6 +297,7 @@ export function registerChatIpc(ipcMain, { trusted, projects, dataDir, reveal, t
   handle('desktop:prefs:set', async (next) => {
     const patch = {};
     for (const key of ['developer', 'changes', 'notify', 'notifyExports', 'tray']) if (typeof next[key] === 'boolean') patch[key] = next[key];
+    if (WAIT_OPTIONS.includes(next.agentWaitMinutes)) patch.agentWaitMinutes = next.agentWaitMinutes;
     /* × set in Settings is said for good: it asks no more */
     if ('tray' in patch) patch.closeAsked = true;
     const prefs = writePreferences(dataDir, patch);

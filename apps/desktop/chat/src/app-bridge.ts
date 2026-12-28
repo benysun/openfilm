@@ -72,6 +72,9 @@ interface AppBridge {
   setPartAim?(aim: { by: PartAimBy; last?: readonly string[] } | null): void;
   /** what a part's tab asks of the chat: name it in the message, show a turn's conversation, undo a turn's changes */
   onPartAsk?(listener: (ask: PartTabsAsk) => void): () => void;
+  chatFile(path: string, action: 'check'): Promise<boolean | 'outside'>;
+  chatFile(path: string, action: 'open'): Promise<boolean | 'browser-off'>;
+  chatFile(path: string, action: 'copy' | 'reveal'): Promise<boolean>;
   /** take the person to what a link of the project names (`film.html#<clip>`, `film.html#t=12.5`, a file), in Studio */
   openInStudio?(link: string): void;
   /** an example's folder on this computer, fetched when needed (a reference to one, as its message is sent) */
@@ -158,7 +161,9 @@ interface AppBridge {
         made since stand) */
     /** `session`: the conversation the turn is in, so Studio knows whose each write is while several work at once */
     snapshot(project: string, turnId: string, recover?: boolean, session?: string): Promise<unknown>;
-    changes(project: string, turnId: string, by?: { agent?: string; session?: string }): Promise<{ files: FileChange[]; cut: boolean; undoable?: boolean } | null>;
+    handoffDigest?(project: string, turnId: string, fresh?: boolean): Promise<string | null>;
+    cancelHandoffDigest?(project: string, turnId: string): Promise<void>;
+    changes(project: string, turnId: string, by?: { agent?: string; session?: string; expectedDigest?: string }): Promise<{ files: FileChange[]; cut: boolean; projectUnchanged?: boolean; undoable?: boolean } | null>;
     undo?(project: string, turnId: string): Promise<{ ok: true; restored: number; missed: string[]; kept: string[]; shared?: string[]; used?: string[] } | { ok: false; code: 'gone' | 'failed'; error?: string }>;
   };
   /** what an agent's command asks before it spends (a video clip), and what it tells the person (a provider with no

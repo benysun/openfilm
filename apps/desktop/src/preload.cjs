@@ -206,6 +206,7 @@ if (process.isMainFrame === true) contextBridge.exposeInMainWorld('openfilmNativ
   onPausePreview: on('desktop:pause-preview'),
   previewResumed: () => ipcRenderer.send('desktop:preview-resumed'),
   pathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
+  chatFile: (path, action) => ipcRenderer.invoke('desktop:chat-file', { path, action }),
   revealPath: (path) => ipcRenderer.invoke('desktop:reveal', String(path)),
   /* a folder the person picks (Studio's "Open…" on its Projects list, the export's "Save to"): its path, or null */
   pickFolder: (options) => ipcRenderer.invoke('desktop:pick-folder', options ?? null),
@@ -343,6 +344,7 @@ if (process.isMainFrame === true) contextBridge.exposeInMainWorld('openfilmNativ
     prompt: (key, text, meta, images) => invoke('desktop:local-agents:prompt')({ key, text, meta, images }),
     running: () => ipcRenderer.invoke('desktop:local-agents:running'),
     ack: (key, turnId) => invoke('desktop:local-agents:ack')({ key, turnId }),
+    keepWaiting: (key, waitId) => invoke('desktop:local-agents:wait')({ key, waitId }),
     steer: (key, text, images, turnId) => invoke('desktop:local-agents:steer')({ key, text, images, turnId }),
     adopt: (key, turnId, meta) => invoke('desktop:local-agents:adopt')({ key, turnId, meta }),
     cancel: (key, turnId) => invoke('desktop:local-agents:cancel')({ key, turnId }),
@@ -369,7 +371,9 @@ if (process.isMainFrame === true) contextBridge.exposeInMainWorld('openfilmNativ
     describePaths: (paths) => ipcRenderer.invoke('desktop:chat:paths', { paths }),
     unsaved: (project, except) => ipcRenderer.invoke('desktop:chat:unsaved', { project, except }),
     snapshot: (project, turnId, recover, session) => ipcRenderer.invoke('desktop:chat:snapshot', { project, turnId, recover, session }),
-    changes: (project, turnId, by) => ipcRenderer.invoke('desktop:chat:changes', { project, turnId, agent: by?.agent, session: by?.session }),
+    handoffDigest: (project, turnId, fresh) => ipcRenderer.invoke('desktop:chat:handoff-digest', { project, turnId, fresh }),
+    cancelHandoffDigest: (project, turnId) => ipcRenderer.invoke('desktop:chat:cancel-handoff-digest', { project, turnId }),
+    changes: (project, turnId, by) => ipcRenderer.invoke('desktop:chat:changes', { project, turnId, agent: by?.agent, session: by?.session, expectedDigest: by?.expectedDigest }),
     undo: (project, turnId) => ipcRenderer.invoke('desktop:chat:undo', { project, turnId }),
   },
   /* the composer's Skills button (skills-ipc.mjs) */
@@ -459,7 +463,7 @@ if (process.isMainFrame === true) contextBridge.exposeInMainWorld('openfilmNativ
   /* the chat's column as the person left it, kept for the next launch */
   saveLayout: (layout) => ipcRenderer.send('desktop:layout', { chatOpen: layout?.chatOpen === true, chatWidth: Number(layout?.chatWidth) }),
   /* the page's theme, for the window behind it and the system's menus and dialogs */
-  setTheme: (theme) => ipcRenderer.send('desktop:theme', theme === 'dark' ? 'dark' : 'light'),
+  setTheme: (theme) => ipcRenderer.send('desktop:theme', theme === 'system' || theme === 'dark' ? theme : 'light'),
   /* the page's language, for what the app shows before a page is up */
   setLanguage: (language) => ipcRenderer.send('desktop:language', String(language)),
   onFullScreen: on('desktop:full-screen'),
