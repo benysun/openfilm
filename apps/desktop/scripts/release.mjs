@@ -145,9 +145,12 @@ const pack = (dir) => packageManager('npm', ['pack', '--ignore-scripts', '--pack
 run(process.execPath, [join(protocol, 'scripts/bundle-plugins.mjs')], { cwd: protocol });
 try {
   // Let npm select the package files. Keep only this build's editor in the tarball.
-  const [listing] = JSON.parse(packageManager('npm', ['pack', '--dry-run', '--ignore-scripts', '--json'], {
+  // npm 12 prints an object keyed by package name; earlier versions print a one-element array.
+  const report = JSON.parse(packageManager('npm', ['pack', '--dry-run', '--ignore-scripts', '--json'], {
     cwd: protocol, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
   }));
+  const listing = Array.isArray(report) ? report[0] : Object.values(report)[0];
+  if (!listing?.files) throw new Error('npm pack --dry-run --json listed no package files');
   copyPackageInputs(protocol, packageRoot, listing.files);
 } finally {
   run(process.execPath, [join(protocol, 'scripts/bundle-plugins.mjs'), '--clean'], { cwd: protocol });
