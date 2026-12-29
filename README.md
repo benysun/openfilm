@@ -74,6 +74,16 @@ npx skills add openfilm/openfilm
 
 > Make a 20-second launch video for my CLI, with music.
 
+With the desktop app there is nothing to install: **Settings → MCP** has the sentence to send your agent,
+which then works in the OpenFilm you have open.
+
+**An app that only takes MCP** (Claude Desktop, for one). Add OpenFilm to its MCP settings; it opens projects, reads the
+skills, writes the film, looks at its frames and exports it:
+
+```json
+{ "mcpServers": { "openfilm": { "command": "npx", "args": ["-y", "openfilm@latest", "mcp"] } } }
+```
+
 ### Install as an agent plugin
 
 From [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json) (OpenFilm skills):
@@ -118,6 +128,12 @@ Each is a plain folder. Add one from the Community window in OpenFilm, or build 
 [make a plugin](plugins/README.md) or [write a skill](https://openfilm.dev/docs/community/skills/), then
 share it, your assets or a finished film from OpenFilm's Community page; OpenFilm's reviewers read it before it is
 listed ([how sharing works](https://openfilm.dev/docs/community/)).
+
+Check the licence and credit for each item before publishing a film or sharing a project. Review `CREDITS.md`
+in your project and make required credits visible to viewers. See [design references and media credits](docs/provenance.md)
+for our timeline's OpenCut references and a publishing checklist. [Third-party notices](THIRD_PARTY_NOTICES.md)
+cover software and other materials distributed with OpenFilm. For older copies see the
+[0.6.0 supplement and version notes](THIRD_PARTY_NOTICES.md#supplemental-material-for-earlier-downloads).
 
 ### How it works
 

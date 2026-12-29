@@ -62,7 +62,13 @@ export async function checkRelease(folder, version, later = []) {
   const listed = new Map();
   for (const target of TARGETS) {
     const feedName = `latest-${target}.yml`;
-    if (!names.includes(feedName)) { if (!later.includes(target)) problems.push(`no ${feedName}`); continue; }
+    if (!names.includes(feedName)) {
+      // Never treat a partially copied Linux release as a deferred one.
+      const deferred = target === 'linux-x64' && later.includes(target) &&
+        !names.some(name => /\.(?:AppImage|deb)(?:\.blockmap)?$|^latest-linux.*\.yml$/i.test(name));
+      if (!deferred) problems.push(`no ${feedName}`);
+      continue;
+    }
     const feed = readFeed(readFileSync(join(folder, feedName), 'utf8'));
     if (feed.version !== version) problems.push(`${feedName} is for ${feed.version ?? 'no version'}, not ${version}`);
     if (!feed.files.length) problems.push(`${feedName} lists no files`);
@@ -133,10 +139,27 @@ export function bucketOf(env = process.env) {
 
 const human = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.ceil(n / 1e3)} KB`);
 
+async function verifyReleaseSources(linuxLater, version) {
+  const { checkDesktopRelease } = await import('../../../scripts/release-sources.mjs');
+  return checkDesktopRelease(process.env.OPENFILM_SOURCE_CACHE, process.env.OPENFILM_PUBLIC_SOURCES, version, linuxLater);
+}
+
 /** Uploads a checked release; returns what was uploaded and what was there already. */
-export async function uploadRelease(folder, version, bucket, { dryRun = false, log = console.log, commit = null, later = [] } = {}) {
+export async function uploadRelease(folder, version, bucket, {
+  dryRun = false, log = console.log, commit = null, later = [], verifySources = verifyReleaseSources,
+} = {}) {
   const { files, problems } = await checkRelease(folder, version, later);
   if (problems.length) throw new Error(`the release in ${folder} is not whole:\n  ${problems.join('\n  ')}`);
+  // Use the same checked file list for the source gate and the subsequent upload.
+  const linuxLater = later.includes('linux-x64') && !files.some(f => f.name === 'latest-linux-x64.yml');
+  let sourceReview;
+  if (!dryRun) {
+    const { url, sha256 } = await verifySources(linuxLater, version) ?? {};
+    if (!url?.endsWith('/' + version + '/REVIEW.json') || !/^[0-9a-f]{64}$/.test(sha256)) {
+      throw Error('Missing verified public source review for this version');
+    }
+    sourceReview = { url, sha256 };
+  }
   const at = (name) => `desktop/${version}/${name}`;
   const plan = files.map((f) => {
     const there = bucket.head(at(f.name));
@@ -154,7 +177,7 @@ export async function uploadRelease(folder, version, bucket, { dryRun = false, l
       if (!seen || seen.size !== f.size || seen.sha512 !== f.sha512) throw new Error(`${at(f.name)} is not what was sent`);
     }
   }
-  const manifest = { version, ...(commit ? { commit } : {}), uploadedAt: new Date().toISOString(), files: files.map(({ name, size, sha512 }) => ({ name, size, sha512 })) };
+  const manifest = { version, ...(commit ? { commit } : {}), sourceReview, uploadedAt: new Date().toISOString(), files: files.map(({ name, size, sha512 }) => ({ name, size, sha512 })) };
   if (!dryRun) {
     const local = join(tmpdir(), `openfilm-release-${version}-${process.pid}.json`);
     writeFileSync(local, `${JSON.stringify(manifest, null, 2)}\n`);
@@ -171,6 +194,12 @@ async function main() {
   if (!folder || !values.version || (values.later !== undefined && values.later !== 'linux-x64')) {
     console.error('usage: node apps/desktop/scripts/upload-release.mjs <folder> --version <v> [--later linux-x64] [--dry-run] [--commit <sha>]');
     process.exit(2);
+  }
+  if (!values['dry-run'] && !process.env.OPENFILM_SOURCE_CACHE) {
+    throw Error('Provide OPENFILM_SOURCE_CACHE before uploading.');
+  }
+  if (!values['dry-run'] && !process.env.OPENFILM_PUBLIC_SOURCES) {
+    throw Error('Provide OPENFILM_PUBLIC_SOURCES before uploading.');
   }
   await uploadRelease(folder, values.version, bucketOf(), { dryRun: values['dry-run'], commit: values.commit ?? process.env.GITHUB_SHA ?? null, later: values.later ? [values.later] : [] });
 }

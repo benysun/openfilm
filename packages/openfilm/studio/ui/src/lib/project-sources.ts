@@ -18,6 +18,8 @@ import { heardTotals, withExtra } from './community-feed.ts';
 import { communityIndexEra } from './community-live.ts';
 import { preconnect, touchOrigin } from './film-stream.ts';
 
+export { formatBytes } from './byte-sizes.ts';
+
 /** A file a plugin keeps of an example (its board…): the plugin, its workbench, its path in the example, what it holds. */
 export interface ExampleKept { plugin: string; workbench: string; path: string; content: unknown }
 
@@ -158,7 +160,7 @@ export type SkillEntry = {
   network?: { domains: string[]; why?: Record<string, string> };
   /** the files of a project its page writes, as patterns (`permissions.files`), and why; none: any the person lets it */
   filesWritten?: { patterns: string[]; why?: Record<string, string> };
-  /** it spends money through the services the person connected (`permissions.spend`), asked each time, and why */
+  /** It may use paid services (`permissions.spend`). Its reason is shown before the person enables it. */
   spend?: { why?: Record<string, string> };
   /** OpenFilm withdrew it (its index's `revoked`): given to no agent, nothing of it runs; why, and where to read more */
   revoked?: { reason: 'malware' | 'impersonation' | 'rights' | 'broken' | 'policy'; note?: string; advisory?: string };
@@ -177,7 +179,8 @@ export type Example = {
   /** Playback only. No project, source files or remix URL. */
   videoOnly?: true;
   id: string; title: string; description: string; poster: string | null; video: string | null; duration: number | null; url: string;
-  category: string | null; segments: ExampleSegment[]; at?: string;
+  /** what it is sorted by (lib/film-kinds): its kinds, the main one first, and its styles; `category`, its main kind in the word of 0.6.0 and before */
+  category: string | null; categories?: string[]; styles?: string[]; segments: ExampleSegment[]; at?: string;
   /** its publisher in the Community (`openfilm`: OpenFilm's own) */
   owner?: string;
   /** someone shared it from OpenFilm: `owner` is their name in the Community, not a GitHub login */
@@ -511,13 +514,6 @@ export function warmCommunityMedia(): void {
 /** Whether what was pasted looks like a repository's address (the server checks it for real). */
 export function looksLikeRepoUrl(text: string): boolean {
   return /^(https:\/\/)?(www\.)?(github|gitlab)\.com\/[^/\s]+\/[^/\s]+/i.test(text.trim());
-}
-
-/** A size as people read it: "820 KB", "12.4 MB", "1.2 GB". */
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 1024 * 1024) return `${Math.max(0, Math.round((bytes || 0) / 1024))} KB`;
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 }
 
 /**

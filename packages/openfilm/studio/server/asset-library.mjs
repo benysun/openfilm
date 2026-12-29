@@ -14,9 +14,9 @@ import { listProjects, TOOL_DIR } from './projects.mjs';
 import { playedByPlugins } from './plugin-hooks.mjs';
 
 /** What the library knows of a file of it: its identity (what a project took from it remembers it by), and what the
- * person said of it (its tags, its stars, a note).
+ * person said of it (its tags, its stars, a note, the page of the web it is of: `url`, '' when that of `from` is not to be said).
  * `from`: whose it is, for one got from a free collection or a page of the web (noteSource).
- * @typedef {{ id: string, path: string, tags?: string[], rating?: number, note?: string, from?: Source }} AssetMeta */
+ * @typedef {{ id: string, path: string, tags?: string[], rating?: number, note?: string, url?: string, from?: Source }} AssetMeta */
 /** A collection of the library: files gathered by hand (their identities), or a smart one (`rule`, applied as the
  * page's filters are, on the page); `pack`: a pack of the person's own (the Library's Assets).
  * @typedef {{ id: string, name: string, ids: string[], rule?: Record<string, unknown>, pack?: boolean, createdAt: string }} Collection */
@@ -391,9 +391,14 @@ export async function libraryShelf() {
   };
 }
 
-/** What the person says of files of the library, many at once: tags added, taken off or set; stars (0 none); a note. */
+/** The address of a page of the web; '' for what is none. */
+function webPage(/** @type {unknown} */ url) {
+  try { const page = new URL(String(url ?? '').trim()); return /^https?:$/.test(page.protocol) && page.href.length <= 2000 ? page.href : ''; } catch { return ''; }
+}
+
+/** What the person says of files of the library, many at once: tags added, taken off or set; stars (0 none); a note; the page of the web they are of. */
 export async function editAssets(/** @type {unknown} */ body) {
-  const { paths, tags, rating, note } = /** @type {{ paths?: unknown, tags?: { add?: unknown, remove?: unknown, set?: unknown }, rating?: unknown, note?: unknown }} */ (body ?? {});
+  const { paths, tags, rating, note, url } = /** @type {{ paths?: unknown, tags?: { add?: unknown, remove?: unknown, set?: unknown }, rating?: unknown, note?: unknown, url?: unknown }} */ (body ?? {});
   if (!Array.isArray(paths) || !paths.length || paths.length > 2000 || !paths.every(isLibraryPath)) throw new HttpError(400, 'Name the library\'s files.');
   await update(async (catalog) => {
     for (const path of /** @type {string[]} */ (paths)) {
@@ -406,6 +411,7 @@ export async function editAssets(/** @type {unknown} */ body) {
       }
       if (rating !== undefined) { const stars = Math.max(0, Math.min(5, Math.round(Number(rating) || 0))); if (stars) item.rating = stars; else delete item.rating; }
       if (note !== undefined) { const words = String(note ?? '').slice(0, 2000); if (words.trim()) item.note = words; else delete item.note; }
+      if (url !== undefined) { const page = webPage(url); if (page || item.from?.page) item.url = page; else delete item.url; }
     }
   });
   return {};
@@ -738,15 +744,19 @@ export async function existingLibraryAsset(/** @type {string} */ root, /** @type
  * web-finds.mjs): kept with the file wherever it is moved to, shown with it, and written in the CREDITS.md of a project
  * it is put into (`credit`). `file`: the address of the file itself, on a page with many; `video`: this is the cover of
  * the video at `page`, which lasts so long (ms; 0: not known); `shot`: it was taken of that page, as it was seen.
- * @typedef {{ credit: string, license?: string, page?: string, by?: string, file?: string, video?: number, shot?: true }} Source
+ * @typedef {{ credit: string, license?: string, page?: string, by?: string, file?: string, video?: number, shot?: true, community?: true }} Source
  */
 export async function noteSource(/** @type {string} */ path, /** @type {Source} */ from) {
   await update(async (catalog) => { (catalog.items[path] ??= { id: randomUUID(), path }).from = from; });
 }
 /** Its line for a project's CREDITS.md, or none: as `landed`, its path there. @param {unknown} path @param {string | undefined} landed */
-export async function sourceLine(path, landed) {
-  const from = typeof path === 'string' && landed ? (await readCatalog()).items[path]?.from : undefined;
-  return from?.credit && from.license ? [{ of: /** @type {string} */ (landed), says: [`${from.credit}.`, from.page, /^https?:/.test(from.license) ? from.license : ''].filter(Boolean).join(' ') }] : [];
+export async function sourceLine(path, landed, { communityOnly = false } = {}) {
+  if (typeof path !== 'string' || !landed) return [];
+  const from = (await readCatalog()).items[path]?.from;
+  // A Community author can supply a credit even without publishing a licence. A web bookmark is private.
+  if (!from?.credit || (!from.community && (communityOnly || !from.license))) return [];
+  const licence = from.license && /^https?:/.test(from.license) ? from.license : '';
+  return [{ of: landed, says: [`${from.credit}.`, from.page, licence].filter(Boolean).join(' ') }];
 }
 /** Add files and reusable bundles without inserting any timeline clips. Repeat additions reuse the project binding; `as`:
  * a sound said to be the film's music, or an effect, which one taken before as something else is taken again for. */

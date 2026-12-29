@@ -69,6 +69,14 @@ npx skills add openfilm/openfilm
 
 > 给我的命令行工具做一个 20 秒的发布视频，配上音乐。
 
+装了桌面版就什么都不用再装：**设置 → MCP** 里有一句话，发给你的智能体，它就在你开着的 OpenFilm 里干活。
+
+**只能用 MCP 的应用**（比如 Claude 桌面版）。把 OpenFilm 加进它的 MCP 设置，它就能打开项目、读技能、写片子、看画面、导出：
+
+```json
+{ "mcpServers": { "openfilm": { "command": "npx", "args": ["-y", "openfilm@latest", "mcp"] } } }
+```
+
 ### 编辑器
 
 每个编辑器都是处理同一部片子的一种方式，在每一个里都是你和智能体协同工作。OpenFilm 现在自带四个，更多官方编辑器正在开发中，面向不同的人：普通人一上手就会用，专业的人也有自己的专业工作台。编辑器遵循社区的开放标准，任何人都可以开发自己的编辑器并分享出来。
@@ -90,6 +98,10 @@ npx skills add openfilm/openfilm
 - **示例**是完整的项目，可以照着学，也可以拿来改。
 
 每一样都是一个普通文件夹。在 OpenFilm 的社区窗口里添加，或者自己做：[做插件](plugins/README.md)或[写技能](https://openfilm.dev/docs/community/skills/)，然后在 OpenFilm 的社区页里分享它、你的素材或成片；OpenFilm 的审核员读过之后才上架（[分享指南](https://openfilm.dev/docs/community/)）。
+
+发布成片或分享工程前，请逐项核对素材许可，检查项目里的 `CREDITS.md`，并让观众能在片尾或发布说明中找到必要的署名。
+[设计参考与素材署名](docs/provenance.md)记录了时间线交互对 OpenCut 的参考，也列出了发布前的核对步骤。
+随软件分发的组件及相关许可见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
 ### 原理
 
