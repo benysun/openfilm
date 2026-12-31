@@ -285,6 +285,7 @@ export interface StudioHost {
     authorizeExport: (source: HostSocialExport) => Promise<HostSocialExport | null>;
     derive: (options: HostSocialDerive) => Promise<HostSocialVideo | null>;
     cancelDerive: (requestId: string) => Promise<void>;
+    takeDroppedVideo: () => Promise<string | null>;
     pickVideo: () => Promise<string | null>;
     /** Modification time in milliseconds, video duration in seconds. */
     inspect: (path: string) => Promise<HostSocialInfo | null>;
@@ -607,12 +608,6 @@ export interface StudioHost {
     get: () => Promise<boolean>;
     set: (on: boolean) => Promise<unknown>;
     onChange: (listener: (on: boolean) => void) => () => void;
-  };
-  /** Desktop agent idle deadline, in minutes. Zero only warns. */
-  agentWait?: {
-    get: () => Promise<number>;
-    set: (minutes: number) => Promise<unknown>;
-    onChange: (listener: (minutes: number) => void) => () => void;
   };
   /** macOS: a notification when a live background export finishes. */
   exportNotifications?: StudioHost['notifications'];

@@ -52,7 +52,7 @@ import { copyPackageInputs, verifyDesktopNotices, writeDesktopNotices } from './
 import { prepareMediaNotices, verifyBrowserRelease, verifyFfmpegRelease, verifyMediaNotices } from './media-notices.mjs';
 import { modelWeights } from '../../../scripts/model-weights.mjs';
 import { checkSignedNode, fetchNode, nodeEntitlements, nodeSignedByItsMakers } from './bundled-node.mjs';
-import { PACKAGE_FILTER, PACKAGE_RECORD, WINDOWS_DEPENDENCY_EXCLUDE, addShaderCompiler, countPackageFiles, programFiles, undecodableFiles, unlistedProgramFiles, writePackageRecord } from './installer-files.mjs';
+import { PACKAGE_FILTER, PACKAGE_RECORD, WINDOWS_DEPENDENCY_EXCLUDE, WINDOWS_ONLY_EXCLUDE, addShaderCompiler, countPackageFiles, programFiles, undecodableFiles, unlistedProgramFiles, verifyWindowsPrograms, writePackageRecord } from './installer-files.mjs';
 import { NODE_ENTRIES, nodeProgramFiles, unpackPatterns } from './node-programs.mjs';
 import { lockedOverrides, versionsOffLock } from './locked-versions.mjs';
 import { USAGE, strictTransport } from './mac-info.mjs';
@@ -336,7 +336,7 @@ await builder.build({
        starts, and every package they need. The rest (the main process's own code, the updater) stays in the archive */
     asarUnpack: unpackPatterns(unpacked),
     files: ['src/**/*', 'shell/dist/**/*', 'package.json', 'node_modules/**/*',
-      ...(linux ? ['build/icon.png'] : []), ...(win ? ['build/icon.ico', WINDOWS_DEPENDENCY_EXCLUDE] : [])],
+      ...(linux ? ['build/icon.png'] : []), ...(win ? ['build/icon.ico', WINDOWS_DEPENDENCY_EXCLUDE] : [WINDOWS_ONLY_EXCLUDE])],
     /* The runtime programs (2b) run as files of their own beside the archive. */
     extraResources: [{ from: runtime, to: 'runtime' }],
     directories: { output: out, buildResources: join(desktop, 'build') },
@@ -386,6 +386,7 @@ if (win) {
   const recorded = Number.parseInt(readFileSync(join(windowsApp, ...PACKAGE_RECORD.split('\\')), 'utf8'), 10);
   const counted = countPackageFiles(windowsApp);
   if (counted !== recorded) throw new Error(`${windowsApp} has ${counted} files where its ${PACKAGE_RECORD} says ${recorded}: the installer would refuse it`);
+  verifyWindowsPrograms(packedResources);
   /* and every file of the package in the installer is one the installer's 7-Zip plugin unpacks: one it cannot, it
      leaves out, and the count above then stops every installation */
   const setup = join(out, `${NAME.replace(' ', '-')}-Setup-${arch}.exe`);
@@ -498,7 +499,13 @@ async function installerPackageListing(setup) {
   const program = await createRequire(require.resolve('electron-builder'))('app-builder-lib/out/toolsets/7zip').getPath7za();
   const read = (/** @type {string[]} */ args) => execFileSync(program, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   const listing = read(['l', '-slt', setup]);
-  if (/^Type = 7z\r?$/m.test(listing)) return listing;
+  // The standalone Windows 7za lacks the NSIS handler. It opens the embedded
+  // 7z directly, so there is no outer app.7z entry to extract a second time.
+  const header = listing.split(/\r?\n-{10}\r?\n/, 1)[0];
+  if (/^Type = 7z\r?$/m.test(header) && /^Offset = [1-9]\d*\r?$/m.test(header)) {
+    await verifyInstallerLicenses(setup, packedResources, NAME, arch);
+    return listing;
+  }
   const inside = [...listing.matchAll(/^Path = (.*\.7z)\r?$/gm)].map((m) => m[1]);
   if (inside.length !== 1) throw new Error(`${setup} holds ${inside.length} packages (.7z) where it was built with one`);
   const at = join(work, 'installer-package');

@@ -1,6 +1,6 @@
 /**
  * A caption track's inspector (SPEC §1 Captions). Captions: every line of the track numbered, to find, correct, add after or delete, the one playing lit; lines
- * ticked cut out of the film with their picture and sound; the track translated. Text: the words of the caption picked
+ * ticked cut out of the film with their picture and sound; keywords picked in them (CaptionKeywords); the track translated. Text: the words of the caption picked
  * (read aloud, where one is), a few preset looks, font, size, bold / underline / italic, case, one color or several,
  * alignment, spacing, where it sits, an edge, a box, a shadow and a glow. Word art: every preset, the person's own
  * saved too, and the text inspector's looks (TextInspector). Motion: its motions, the words' own way of coming as they
@@ -13,7 +13,7 @@
  * for them once changed. The size is a share of the frame's short side, shown as a % of it.
  */
 import React from 'react';
-import { ChevronRight, Italic, Languages, Loader2, Plus, Scissors, Search, Trash2, Underline, X } from 'lucide-react';
+import { ChevronRight, Highlighter, Italic, Languages, Loader2, Plus, Scissors, Search, Trash2, Underline, X } from 'lucide-react';
 import { CAPTION_CSS, CAPTION_DEFAULTS, captionHasLook, captionLookVars, captionPresetOf, captionPresetSet, cuePlain, cueRule, cueSettings, FILM_SUBTITLE_LANGUAGES, FILM_SUBTITLE_LOOKS, joinCue, LOOK_CSS, LOOK_VARS, lookDecls, MOTION_VARS, ownCueRules, PLAIN, removeCues, setCueRule, setCueSettings, setCueText, splitCueAtWords, TEXT_DEFAULTS, textPaint, textVars, varsOf, withLookOnAll, withSettings, withVars, WORDS_AT, writeVtt, type Vtt } from '@openfilm/film/page';
 import { appHost as studioHost, speakWords, useSavedLooks } from 'openfilm/studio';
 import { useLanguage, useT } from 'openfilm/studio/react';
@@ -29,6 +29,7 @@ import { Popover, Tooltip } from 'openfilm/studio/ui';
 import { ReadAloud, TextInspector } from './TextInspector';
 import { CaseField, common, FillField, hasCase, LayoutFields, LooksGrid, PartsFields, type Change, type ReadyLookTile, type WordsModel } from './WordsLook';
 import { Transcript, WordEffects } from './CaptionWords';
+import { Keywords } from './CaptionKeywords';
 import { wordEffectOf } from '../lib/word-effects';
 
 type Tab = 'lines' | 'text' | 'wordart' | 'motion';
@@ -130,8 +131,9 @@ export function CaptionInspector({ projectId, width, onClose, timeMs, onSeek, on
   /* on the picture as it would be, nothing written; the file written, one step (as it was again where it is not) */
   const show = (next: Vtt) => onPreview(sel.src, writeVtt(next));
   const hide = () => onPreview(sel.src, null);
-  const put = (next: Vtt, step: string): Promise<void> => {
-    if (writeVtt(next) === writeVtt(vtt)) { hide(); return Promise.resolve(); }
+  // The same click may finish typing a caption. Apply the look to the track after that save.
+  const put = (next: (current: Vtt) => Vtt, step: string): Promise<void> => {
+    if (writeVtt(next(vtt)) === writeVtt(vtt)) { hide(); return Promise.resolve(); }
     return write(next, step).then((why) => { if (why) hide(); });
   };
   /**
@@ -139,14 +141,14 @@ export function CaptionInspector({ projectId, width, onClose, timeMs, onSeek, on
    * look from before given up for them). For all captions, every cue takes the track's (lib caption-look withLookOnAll).
    * Of picked ones all of it is said, also what is as captions are with nothing said: the track may say otherwise.
    */
-  const styled = (change: Change): Vtt => (scope === 'all' ? withLookOnAll(vtt, change(looks[0]!, 0)) : ids.reduce((out, id, i) => {
+  const styled = (change: Change) => (current: Vtt): Vtt => (scope === 'all' ? withLookOnAll(current, change(looks[0]!, 0)) : ids.reduce((out, id, i) => {
     const set = change(looks[i]!, i), rule = `::cue(#${id})`;
     return Object.keys(set).length ? setCueRule(out, rule, lookDecls(cueRule(out, rule), set)) : out;
-  }, vtt));
+  }, current));
   const model: WordsModel = {
     id: `${sel.src} ${scope} ${ids.join(' ')}`,
     all: looks,
-    preview: (change) => show(styled(change)),
+    preview: (change) => show(styled(change)(vtt)),
     revert: hide,
     commit: (change) => { void put(styled(change), 'plugin.cut.captionTrack.stepLook'); },
   };
@@ -165,9 +167,10 @@ export function CaptionInspector({ projectId, width, onClose, timeMs, onSeek, on
   const preset = (look: ReadyLookTile | null) => {
     if (look) { apply(captionPresetSet(look.vars)); return; }
     const off = Object.fromEntries([...LOOK_VARS, ...LOOK_CSS, ...PLAIN].map((k) => [k, null]));
-    let out: Vtt = vtt;
-    for (const rule of scope === 'all' ? ['::cue', ...ownCueRules(vtt)] : ids.map((id) => `::cue(#${id})`)) out = setCueRule(out, rule, off);
-    put(out, 'plugin.cut.captionTrack.stepLook');
+    void put((current) => {
+      const rules = scope === 'all' ? ['::cue', ...ownCueRules(current)] : ids.map((id) => `::cue(#${id})`);
+      return rules.reduce((out, rule) => setCueRule(out, rule, off), current);
+    }, 'plugin.cut.captionTrack.stepLook');
   };
   const savedTiles: ReadyLookTile[] = saved.map((s) => ({ id: s.id, name: t('plugin.cut.captionTrack.savedLook'), vars: s.vars, drop: () => dropLook(s.id) }));
   const presets: ReadyLookTile[] = PRESETS().map((p) => ({ ...p, name: t(`plugin.film.assetDrawer.captionLook_${p.id}`) }));
@@ -181,11 +184,11 @@ export function CaptionInspector({ projectId, width, onClose, timeMs, onSeek, on
   const line = first ? Number.parseFloat(cueSettings(first.settings).line ?? '') : Number.NaN;
   const align = first ? cueSettings(first.settings).align : undefined;
   const alignNow = align === 'start' || align === 'left' ? 'left' : align === 'end' || align === 'right' ? 'right' : 'center';
-  const targets = () => new Set(scope === 'all' ? vtt.cues.map((c) => c.id) : ids);
+  const targets = (current: Vtt) => new Set(scope === 'all' ? current.cues.map((c) => c.id) : ids);
   /* a place of its own: out of its region, its line where it was put, its text kept in the middle */
-  const placed = (pct: number) => setCueSettings(vtt, targets(), (s) => withSettings(s, { region: null, line: `${Math.round(pct)}%`, position: null }));
+  const placed = (pct: number) => (current: Vtt) => setCueSettings(current, targets(current), (s) => withSettings(s, { region: null, line: `${Math.round(pct)}%`, position: null }));
   const placeAt = (pct: number) => put(placed(pct), 'plugin.cut.captionTrack.stepPlace');
-  const alignTo = (a: string) => put(setCueSettings(vtt, targets(), (s) => withSettings(s, { align: a === 'left' ? 'start' : a === 'right' ? 'end' : 'center' })), 'plugin.cut.captionTrack.stepPlace');
+  const alignTo = (a: string) => put((current) => setCueSettings(current, targets(current), (s) => withSettings(s, { align: a === 'left' ? 'start' : a === 'right' ? 'end' : 'center' })), 'plugin.cut.captionTrack.stepPlace');
   const ownCount = ids.filter((id) => Object.keys(cueRule(vtt, `::cue(#${id})`)).length).length;
   const fontNow = common(looks, (v) => v['--font']!), weight = common(looks, (v) => String(v['--weight'] === 'bold' ? 700 : num(v['--weight'], 400)));
   const withFont = (f: string) => joinFontFamily(f, splitFontFamily(TEXT_DEFAULTS['--font']!)[1]);
@@ -207,7 +210,7 @@ export function CaptionInspector({ projectId, width, onClose, timeMs, onSeek, on
         <div data-caption-own="" className={fieldStyles.said}>
           <span>{t(ownCount === 1 && ids.length === 1 ? 'plugin.cut.captionTrack.ownOne' : 'plugin.cut.captionTrack.ownSome').replace('{n}', String(ownCount))}</span>
           <button type="button"
-            onClick={() => { let next = vtt; for (const cid of ids) next = setCueRule(next, `::cue(#${cid})`, null); put(next, 'plugin.cut.captionTrack.stepLook'); }}>
+            onClick={() => void put((current) => ids.reduce((out, id) => setCueRule(out, `::cue(#${id})`, null), current), 'plugin.cut.captionTrack.stepLook')}>
             {t('plugin.cut.captionTrack.useTrack')}
           </button>
         </div>
@@ -255,7 +258,7 @@ export function CaptionInspector({ projectId, width, onClose, timeMs, onSeek, on
       <Section id="caption-place" title={t('plugin.cut.captionTrack.place')}>
         <Segmented label={t('plugin.cut.captionTrack.place')} value={PLACES.find((p) => Math.abs(p.at - line) < 1)?.id ?? ''} onChange={(v) => placeAt(PLACES.find((p) => p.id === v)!.at)}
           options={PLACES.map((p) => ({ value: p.id, label: t(`plugin.cut.captionTrack.place_${p.id}`) }))} />
-        <SliderField label={t('plugin.cut.captionTrack.height')} value={Number.isFinite(line) ? line : 90} min={0} max={100} unit="%" onPreview={(n) => show(placed(n))} onRevert={hide} onCommit={placeAt} />
+        <SliderField label={t('plugin.cut.captionTrack.height')} value={Number.isFinite(line) ? line : 90} min={0} max={100} unit="%" onPreview={(n) => show(placed(n)(vtt))} onRevert={hide} onCommit={placeAt} />
       </Section>
       <Section id="text-edge" title={t('plugin.cut.wordsLook.around')} bare><PartsFields model={model} /></Section>
     </div>
@@ -269,7 +272,8 @@ export function CaptionInspector({ projectId, width, onClose, timeMs, onSeek, on
           onSplit={splitAt}
           onJoin={joinTo}
           onRemove={(gone) => { setCaptionSelection(null); void write(removeCues(vtt, gone), 'plugin.cut.captionTrack.stepRemove'); }}
-          onAdd={onAdd} onCut={onCut} onTranslated={onTranslated} />
+          onAdd={onAdd} onCut={onCut} onTranslated={onTranslated}
+          onShow={(next) => (next ? show(next) : hide())} onWrite={(next) => void put(next, 'plugin.cut.captionTrack.stepKeywords')} />
       ) : (
         <>
           {tab === 'text' ? basic : (
@@ -278,8 +282,8 @@ export function CaptionInspector({ projectId, width, onClose, timeMs, onSeek, on
               {/* a text's inspector, its one part shown */}
               <InspectorWorkspaceContext.Provider value={tab === 'motion' ? MOTION_PART : WORDART_PART}>
                 <TextInspector key={model.id} texts={hosts.map((host) => ({ host }))} commit={commit} captions={{
-                  words: <WordEffects vtt={vtt} onWrite={(next, step) => {
-                    void put(next, step ?? 'plugin.cut.captionTrack.stepLook').then(() => { if (wordEffectOf(next).id !== 'none') showMotion('whole'); });
+                  words: <WordEffects vtt={vtt} onWrite={(next) => {
+                    void put(next, 'plugin.cut.captionTrack.stepLook').then(() => { if (wordEffectOf(next(vtt)).id !== 'none') showMotion('whole'); });
                   }} />,
                   hasWords: wordEffectOf(vtt).id !== 'none',
                   scope: scopeBar,
@@ -377,9 +381,10 @@ function Words({ text, many, onEdit, onSplit, onJoin, typeAgain, onTyping }: {
 
 /**
  * The Captions tab: the track at a glance; its lines numbered, found by a search, each corrected in place, a caption
- * added after it or deleted; with Cut by captions on, lines ticked are cut out of the film; the track translated.
+ * added after it or deleted; with Cut by captions on, lines ticked are cut out of the film; with Keywords on, words of
+ * them are picked to stand out; the track translated.
  */
-function Lines({ projectId, vtt, src, ids, timeMs, onSeek, onEdit, onSplit, onJoin, onRemove, onAdd, onCut, onTranslated }: {
+function Lines({ projectId, vtt, src, ids, timeMs, onSeek, onEdit, onSplit, onJoin, onRemove, onAdd, onCut, onTranslated, onShow, onWrite }: {
   projectId: string; vtt: Vtt; src: string; ids: readonly string[]; timeMs: number;
   onSeek: (ms: number) => void; onEdit: (id: string, words: string) => void; onRemove: (ids: ReadonlySet<string>) => void;
   /** Enter in a line's words: it cut in two there, the new one's id and where to type in it (null: it could not be) */
@@ -390,10 +395,13 @@ function Lines({ projectId, vtt, src, ids, timeMs, onSeek, onEdit, onSplit, onJo
   onAdd: (src: string, atMs: number) => Promise<string | null>;
   onCut: (ranges: readonly { startMs: number; endMs: number }[]) => Promise<string | null>;
   onTranslated: (from: string, src: string, language: string) => Promise<string | null>;
+  /** The track as it would be on the picture (null: as it is); the track written with other keywords. */
+  onShow: (next: Vtt | null) => void; onWrite: (change: (current: Vtt) => Vtt) => void;
 }) {
   const t = useT();
   const [q, setQ] = React.useState('');
-  const [cutting, setCutting] = React.useState(false);
+  const [mode, setMode] = React.useState<'edit' | 'cut' | 'keywords'>('edit');
+  const doing = mode === 'cut' ? t('plugin.cut.captionTrack.cutMode') : mode === 'keywords' ? t('plugin.cut.captionTrack.keywords') : null;
   const [problem, setProblem] = React.useState<string | null>(null);
   /* the line Enter just cut off (typed in next, at its start), or the one a join made (where its two met) */
   const [next, setNext] = React.useState<TypeAgain & { id: string } | null>(null);
@@ -403,21 +411,27 @@ function Lines({ projectId, vtt, src, ids, timeMs, onSeek, onEdit, onSplit, onJo
   return (
     <div className="flex min-h-0 flex-col gap-2 px-4 pb-5 pt-3">
       <div className="flex items-center gap-1.5">
-        {cutting ? <span className="min-w-0 flex-1 truncate px-0.5 text-[12px] font-semibold text-[var(--text)]">{t('plugin.cut.captionTrack.cutMode')}</span> : null}
-        <label className={`${cutting ? 'hidden' : 'flex'} h-7 min-w-0 flex-1 items-center gap-1.5 rounded-[6px] bg-[var(--bg-field)] px-2 text-[var(--text-faint)] focus-within:ring-1 focus-within:ring-[var(--accent)]`}>
+        {doing ? <span className="min-w-0 flex-1 truncate px-0.5 text-[12px] font-semibold text-[var(--text)]">{doing}</span> : null}
+        <label className={`${doing ? 'hidden' : 'flex'} h-7 min-w-0 flex-1 items-center gap-1.5 rounded-[6px] bg-[var(--bg-field)] px-2 text-[var(--text-faint)] focus-within:ring-1 focus-within:ring-[var(--accent)]`}>
           <Search size={13} className="shrink-0" />
           <input data-caption-search="" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('plugin.cut.captionTrack.search')}
             className="min-w-0 flex-1 bg-transparent text-[12px] text-[var(--text)] outline-none placeholder:text-[var(--text-faint)]" />
           {q ? <button type="button" aria-label={t('plugin.cut.project.close')} onClick={() => setQ('')} className="shrink-0 hover:text-[var(--text)]"><X size={12} /></button> : null}
         </label>
         <Tooltip label={t('plugin.cut.captionTrack.cutMode')}>
-          <button type="button" data-caption-cut-mode="" aria-pressed={cutting} aria-label={t('plugin.cut.captionTrack.cutMode')}
-            onClick={() => setCutting(!cutting)}
-            className={`${iconBtn} ${cutting ? 'bg-[var(--bg-picked)] !text-[var(--accent)]' : ''}`}><Scissors size={14} /></button>
+          <button type="button" data-caption-cut-mode="" aria-pressed={mode === 'cut'} aria-label={t('plugin.cut.captionTrack.cutMode')}
+            onClick={() => setMode(mode === 'cut' ? 'edit' : 'cut')}
+            className={`${iconBtn} ${mode === 'cut' ? 'bg-[var(--bg-picked)] !text-[var(--accent)]' : ''}`}><Scissors size={14} /></button>
+        </Tooltip>
+        <Tooltip label={t('plugin.cut.captionTrack.keywords')}>
+          <button type="button" data-caption-keywords-mode="" aria-pressed={mode === 'keywords'} aria-label={t('plugin.cut.captionTrack.keywords')}
+            onClick={() => setMode(mode === 'keywords' ? 'edit' : 'keywords')}
+            className={`${iconBtn} ${mode === 'keywords' ? 'bg-[var(--bg-picked)] !text-[var(--accent)]' : ''}`}><Highlighter size={14} /></button>
         </Tooltip>
         <Translate projectId={projectId} src={src} onTranslated={onTranslated} className={iconBtn} />
       </div>
-      {cutting ? <Transcript vtt={vtt} timeMs={timeMs} onSeek={onSeek} onCut={onCut} onDone={() => setCutting(false)} /> : (
+      {mode === 'cut' ? <Transcript vtt={vtt} timeMs={timeMs} onSeek={onSeek} onCut={onCut} onDone={() => setMode('edit')} />
+        : mode === 'keywords' ? <Keywords projectId={projectId} vtt={vtt} timeMs={timeMs} onSeek={onSeek} onShow={onShow} onWrite={onWrite} onDone={() => setMode('edit')} /> : (
       <div className="-mx-1 flex flex-col">
         {rows.map(({ c, n, text }) => (
           <CueLine key={c.id} n={n} text={text} on={c.start * 1000 <= timeMs && timeMs < c.end * 1000} picked={ids.includes(c.id)}

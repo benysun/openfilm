@@ -1,6 +1,6 @@
 /**
  * Reopen the download, independently of the directory electron-builder signed.
- * Do not launch anything in it. The Windows caller already has the NSIS inner 7z.
+ * Do not launch anything in it. Windows can expose the inner 7z directly or as a file.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -11,12 +11,13 @@ import { extname, join, relative } from 'node:path';
 import { packageNoticePaths } from '../../../scripts/package-notices.mjs';
 import { noticesFile } from '../../../scripts/third-party.mjs';
 import { ffmpegDownloadable } from '../src/ffmpeg-runtime.mjs';
+import { desktopArchive } from './desktop-notices.mjs';
+import { WINDOWS_PROGRAMS } from './installer-files.mjs';
 import { shellInfo } from './media-notices.mjs';
 
 const require = createRequire(import.meta.url);
 const builder = createRequire(require.resolve('electron-builder'));
 const { getPath7za } = builder('app-builder-lib/out/toolsets/7zip');
-const { statFile, uncache } = createRequire(builder.resolve('app-builder-lib'))('@electron/asar');
 
 function requiredFiles(resources, platform, arch) {
   const suffix = platform === 'win32' ? '.exe' : '';
@@ -29,13 +30,13 @@ function requiredFiles(resources, platform, arch) {
     'runtime/node/LICENSE', 'runtime/ms-playwright/SOURCE', `runtime/node/node${suffix}`,
     `${browser}/ABOUT`, `${browser}/LICENSE.headless_shell`, `${browser}/chrome-headless-shell${suffix}`,
   ]);
+  if (platform === 'win32') for (const { resource } of WINDOWS_PROGRAMS) files.add(resource);
   // Hashing app.asar covers embedded notices, but only the header for external
   // files. Follow the checked archive's actual layout for each entry.
-  const archive = join(resources, 'app.asar');
-  uncache(archive);
+  const archive = desktopArchive(resources);
   const notices = packageNoticePaths().map(file => 'node_modules/openfilm/' + file);
   for (const file of [...notices, 'shell/dist/' + noticesFile]) {
-    const entry = statFile(archive, file, false);
+    const entry = archive.stat(file);
     if (!entry.size) throw Error('Expected a non-empty ASAR notice ' + file);
     if (entry.unpacked) files.add('app.asar.unpacked/' + file);
   }
@@ -71,9 +72,10 @@ export async function verifyInstallerLicenses(artifact, resources, productName, 
     '.deb': `./opt/${productName}/resources`,
     '.AppImage': 'resources',
     '.7z': 'resources',
+    '.exe': 'resources',
   }[type];
   if (!root) throw new Error(`Unexpected desktop package: ${artifact}`);
-  const platform = type === '.7z' ? 'win32' : ['.deb', '.AppImage'].includes(type) ? 'linux' : 'darwin';
+  const platform = ['.7z', '.exe'].includes(type) ? 'win32' : ['.deb', '.AppImage'].includes(type) ? 'linux' : 'darwin';
   if (arch !== 'x64' && !(arch === 'arm64' && platform !== 'linux')) {
     throw new Error(`Unexpected installer target: ${platform}-${arch}`);
   }
@@ -84,7 +86,7 @@ export async function verifyInstallerLicenses(artifact, resources, productName, 
     const entries = files.map((file) => `${root}/${file}`);
     // AppImages begin with an ELF launcher. Ask 7-Zip for the embedded SquashFS instead.
     // Force ar on DEB or 7-Zip may skip straight into data.tar, bypassing the control file.
-    const format = type === '.AppImage' ? ['-tSquashFS'] : type === '.deb' ? ['-tAr'] : [];
+    const format = type === '.AppImage' ? ['-tSquashFS'] : type === '.deb' ? ['-tAr'] : type === '.exe' ? ['-t7z'] : [];
     const members = type === '.deb' ? ['control.tar.*', 'data.tar.*'] : entries;
     execFileSync(program, ['x', '-y', `-o${at}`, ...format, artifact, ...members]);
     if (type === '.deb') {

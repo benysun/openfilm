@@ -63,6 +63,7 @@ export interface FollowEnd { end: 'over' | 'lost' | 'plain'; back?: 'over' | 'lo
 export interface MediaMade {
   verb: string; found: boolean; words: string; by: string; model?: string; at: number; args: Record<string, string>;
   refs?: { as: string; path: string | null; name: string }[]; versions?: string[]; credit?: string; page?: string;
+  finishDraft?: { out: string; expiresAt: number; via: string };
   again?: { verb: string; args: Record<string, string | true | string[]>; via: string; model?: string };
 }
 export class ApiError extends Error {
@@ -304,7 +305,7 @@ export const api = {
   },
   /** the person opened it here: the one `openfilm open` alone comes back to */
   opened: (id: string) => call<{ project: Project }>(`${p(id)}/opened`, { method: 'POST' }),
-  files: (id: string) => call<Listing>(`${p(id)}/files`),
+  files: (id: string, signal?: AbortSignal) => call<Listing>(`${p(id)}/files`, { signal }),
   /** another project's media, with where its files are served (the drawer's Other projects, the Library's Projects) */
   filesWithFolder: (id: string) => call<Listing & { folder: string }>(`${p(id)}/files?folder=1`),
   /** a file of another project's media copied into this one's assets: its path here */
@@ -314,9 +315,9 @@ export const api = {
   /** how the project's media was made, by path */
   mediaMade: (id: string) => call<{ made: Record<string, MediaMade> }>(`${p(id)}/files/made`).then((r) => r.made),
   reconnectMedia: (id: string, folder: string) => call<{ found: number; missing: MissingMedia[] }>(`${p(id)}/files/reconnect`, { method: 'POST', json: { folder } }),
-  /** words written by the person's own agent (studio/server/agent-write.mjs): a canvas's note, a prompt; 409 without one */
-  agentWrite: (id: string, prompt: string, inputs: string[], model?: HostWritingModel, attachments: string[] = []) =>
-    call<{ text: string }>(`${p(id)}/agent-write`, { method: 'POST', json: { prompt, inputs, model, attachments } }),
+  /** words written by the person's own agent (studio/server/agent-write.mjs): a canvas's note, a prompt; 409 without one; `light`: quick work, at its lightest thinking */
+  agentWrite: (id: string, prompt: string, inputs: string[], model?: HostWritingModel, attachments: string[] = [], light = false) =>
+    call<{ text: string }>(`${p(id)}/agent-write`, { method: 'POST', json: { prompt, inputs, model, attachments, ...(light ? { light } : {}) } }),
   /** the same, each piece of the words to `onDelta` as the agent writes it; the whole at the end. Optional frames are small base64 JPEGs. */
   agentWriteStream: async (id: string, prompt: string, inputs: string[], model: HostWritingModel | undefined, attachments: string[], onDelta: (delta: string) => void, signal?: AbortSignal, frames?: string[]): Promise<{ text: string }> => {
     const res = await fetch(`/api/${p(id)}/agent-write`, {
@@ -457,6 +458,7 @@ export type StudioNotice = { id: string; kind: 'balance'; provider: string; prov
 
 export type FolderEvent = { type: 'followed'; file: string | null; rev?: string; missing?: true } | { type: 'files'; paths?: string[]; reconnected?: number; made?: boolean } | { type: 'history' } | { type: 'open'; to: string }
   | { type: 'project-cover'; projectId: string }
+  | { type: 'preview-pressure'; low: boolean }
   | { type: 'history-progress'; op: string; phase: string; done: number; total: number }
   /* a version could not be saved on its own (`code`: why, lib/project-history historyErrorKey), or can again */
   | { type: 'history-auto'; ok: boolean; code?: string }
@@ -573,12 +575,13 @@ function watchConnection() {
   };
 }
 /* One stream per project, shared by everyone listening on the page. */
-const streams = new Map<string, { stop: () => void; listeners: Set<(event: FolderEvent) => void> }>();
+const streams = new Map<string, { low?: boolean; stop: () => void; listeners: Set<(event: FolderEvent) => void> }>();
 export function projectEvents(id: string, on: (event: FolderEvent) => void): () => void {
   let stream = streams.get(id);
   if (!stream) {
     const listeners = new Set<(event: FolderEvent) => void>();
     const tell = (event: FolderEvent) => {
+      if (stream && event.type === 'preview-pressure') stream.low = event.low;
       if (listeners.size && event.type === 'project') {
         if (event.parent) studioHost?.projectChanged?.(event.parent);
         studioHost?.projectChanged?.(event.project);
@@ -587,7 +590,7 @@ export function projectEvents(id: string, on: (event: FolderEvent) => void): () 
     };
     /* back after Studio was away: the film, the files and the history may all have changed meanwhile */
     const stop = listen(`${p(id)}/events`, tell, {
-      onBack: () => { tell({ type: 'followed', file: null, rev: '' }); tell({ type: 'files' }); tell({ type: 'history' }); },
+      onBack: () => { if (stream?.low) tell({ type: 'preview-pressure', low: false }); tell({ type: 'followed', file: null, rev: '' }); tell({ type: 'files' }); tell({ type: 'history' }); },
       /* off the list, or missing its folder: gone (an unreadable list says nothing). Without film.html it is a project
          with no film, not a gone one */
       /* every project Studio knows: one taken off the projects list is not gone */
@@ -597,6 +600,8 @@ export function projectEvents(id: string, on: (event: FolderEvent) => void): () 
     streams.set(id, stream);
   }
   stream.listeners.add(on);
+  // A timeline mounted after the shell opened the stream also needs the current pressure.
+  if (stream.low) on({ type: 'preview-pressure', low: true });
   const mine = stream;
   return () => {
     mine.listeners.delete(on);

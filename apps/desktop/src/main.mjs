@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { problemsFile, recordProblem } from 'openfilm/problems';
-import { engineFeatures, engineSwitches } from 'openfilm/engine';
+import { configureEngine } from './engine.mjs';
 import { libraryDefault } from 'openfilm/kernel/locations';
 import { FLAVOR, IDENTITY, PRODUCT_NAME } from './flavor.mjs';
 import { filesDialogOptions, folderDialogOptions, programDialogOptions } from './folder-dialog.mjs';
@@ -95,14 +95,7 @@ let titlebarZoom = 1;
 /** Let Studio paint the title bar and its bottom edge under the Windows buttons. Match the other icons (--text-muted). */
 const overlayColours = (t) => ({ color: '#00000000', symbolColor: t === 'dark' ? '#a3a3a3' : '#525252', height: windowsButtonsHeight(titlebarZoom) });
 
-/* The engine's switches, the same as exports draw with (the `openfilm` package's src/engine.mjs, used by host.mjs
-   launch): HTML-in-Canvas, pages rastered on the GPU, and on a Mac Skia Graphite with a 2D canvas flushed in small
-   batches. Chromium keeps only the last `--enable-features`, so the engine's join any given before. */
-for (const [name, value] of engineSwitches()) app.commandLine.appendSwitch(name, value);
-if (engineFeatures().length) {
-  const features = app.commandLine.getSwitchValue('enable-features');
-  app.commandLine.appendSwitch('enable-features', [features, ...engineFeatures()].filter(Boolean).join(','));
-}
+configureEngine(app.commandLine);
 /* The preview is drawn, and its videos decoded, by the graphics chip: on a computer with two (a laptop's own beside a
    stronger one) the stronger one, as an editor asks of it, where Chromium by itself takes the one that saves power. A
    chip Chromium knows to be faulty is still left out (its blocklist stays). */
@@ -336,6 +329,8 @@ function markQuitting() {
 let cancelWindowClose = () => {};
 /** @type {ReturnType<typeof registerLocalAgentIpc> | null} */
 let localAgents = null;
+/** @type {((id: string) => void) | undefined} */
+let disableConnector;
 /** @type {ReturnType<typeof createRoster> | null} */
 let roster = null;
 let agentCatalogs = null;
@@ -1219,7 +1214,7 @@ const awake = keepAwake(powerSaveBlocker, (on) => log(`${new Date().toISOString(
 /** Tell Studio which folders the chat's agents are working in now. */
 function tellWorking(/** @type {string[]} */ folders) {
   awake.set(folders.length > 0);
-  if (studio?.child.pid != null) studio.child.postMessage({ type: 'working', folders });
+  if (studio?.child.pid != null) studio.child.postMessage({ type: 'working', folders, sessions: localAgents?.studioSessions() ?? [] });
   void tellTabsWorking({ working: folders });
 }
 
@@ -1259,6 +1254,7 @@ async function runStudio(env, ffmpegSetup, ownFfmpeg) {
   const next = await startWindowStudio({
     secrets, ffmpegSetup,
     onAsk: answerStudio,
+    onConnectorDisabled: id => disableConnector?.(id),
     onAccountRemoved: id => openfilmAgent?.dropCredential(id),
     onAccountChanged: () => {
       accountPages?.reset();
@@ -1381,6 +1377,10 @@ async function start() {
       ...(app.isPackaged && mac ? { OPENFILM_INSTALL_DIR: dirname(dirname(process.resourcesPath)) } : {}),
       /* the program of an export's unseen windows, where this is run from source (scripts/start.mjs) */
       ...(process.env.OPENFILM_PAGES ? { OPENFILM_PAGES: process.env.OPENFILM_PAGES } : {}),
+      /* exports drawn on any graphics chip, for a computer to try until they have been timed (openfilm/kernel/compose) */
+      ...(process.env.OPENFILM_COMPOSE ? { OPENFILM_COMPOSE: process.env.OPENFILM_COMPOSE } : {}),
+      /* 0: exports and playback copies made without the program for NVIDIA chips (openfilm/kernel/seekable) */
+      ...(process.env.OPENFILM_CUDA_COMPOSITE ? { OPENFILM_CUDA_COMPOSITE: process.env.OPENFILM_CUDA_COMPOSITE } : {}),
       ...(FLAVOR !== 'release' ? { OPENFILM_ACCOUNT_DEVICE: PRODUCT_NAME } : {}),
       ...((IDENTITY.library ?? process.env.OPENFILM_LIBRARY) ? { OPENFILM_LIBRARY: IDENTITY.library ?? process.env.OPENFILM_LIBRARY } : {}),
       /* a flavour with a home of its own still shares the person's library (src/locations.mjs) */
@@ -2027,6 +2027,8 @@ async function start() {
       return connectorDefs.list;
     },
     onChange: () => { void connectors.states().then((states) => broadcast('desktop:connectors', states)); },
+    confirmTarget: async (request) => localAgents?.confirmTarget(request) ?? 'no',
+    onTargetsChanged: () => broadcast('desktop:local-agents:targets-changed', null),
     /* a connector on this computer: its program runs with what a terminal's would (the login shell's PATH: uv, Homebrew) */
     env: () => env,
     locateBlender: async (min) => {
@@ -2058,7 +2060,12 @@ async function start() {
       return response === 0;
     },
   });
+  disableConnector = id => { connectorDefs.at = 0; connectors.disable(id); };
   app.on('will-quit', () => { void connectors.close(); });
+  ipcMain.handle('desktop:local-agents:targets', (event) => fromPage(event) ? connectors.targets(event.sender) : []);
+  ipcMain.handle('desktop:local-agents:control', (event, opts) =>
+    fromPage(event) && typeof opts?.handle === 'string' && ['pause', 'resume', 'revoke'].includes(opts.action)
+      && connectors.controlTarget(event.sender, opts.handle, opts.action));
   /* the agents' way to their project's tabs (browser-door.mjs): while the Browser plugin is on, as its workbench is */
   const browserOn = async () => {
     try {
@@ -2103,6 +2110,7 @@ async function start() {
     BrowserWindow, nativeImage, stopTree, language: () => appLanguage(state.language, app.getPreferredSystemLanguages()),
   });
   localAgents = registerLocalAgentIpc(ipcMain, {
+    studioAddress: () => studio && { origin: studio.origin, pagesOrigin: studio.pagesOrigin },
     trusted: fromPage,
     openSignIn: (id) => openAgentSignIn(id, { doubaoSignIn }),
     log,
@@ -2136,12 +2144,11 @@ async function start() {
       ...(env.OPENFILM_SHARED_HOME ? { OPENFILM_SHARED_HOME: env.OPENFILM_SHARED_HOME } : {}),
     },
     harness: async (id) => roster?.harness(id) ?? null,
-    agentWaitMinutes: () => readPreferences(DATA).agentWaitMinutes,
     /* Developer mode: an agent whose own record lacks what its model got logs it here (agent-logs.mjs) */
     logDir: () => (readPreferences(DATA).developer ? join(DATA, 'agent-logs') : null),
     /* each session's skills: its maker's, OpenFilm's, and of the person's own those let in (agent-skills.mjs) */
-    skills: { dataDir: DATA, mine: mySkills, prefsHome, projectFiles, connectorsFor: async (servers, signal) => {
-      const doors = await connectors.forSession(servers, signal);
+    skills: { dataDir: DATA, mine: mySkills, prefsHome, projectFiles, connectorsFor: async (servers, signal, context) => {
+      const doors = await connectors.forSession(servers, signal, context);
       for (const door of doors) { try { agentDoors.add(new URL(door.url).origin); } catch { /* no address */ } }
       return doors;
     }, browserDoorFor },

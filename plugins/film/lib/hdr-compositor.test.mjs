@@ -4,13 +4,13 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mp4ChipDelivery, FRAMES_709 } from 'openfilm/kernel/encoders';
+import { nvencMain10, mp4ChipDelivery, FRAMES_709 } from 'openfilm/kernel/encoders';
 import { gradeDevice } from 'openfilm/kernel/seekable';
 import { cameraStamps, hevcPrefix, main10Eligible, main10Session } from './hdr-compositor.mjs';
 import { cudaDelivery } from './cuda-compositor.mjs';
 import { exactRate, SEEK_NUDGE_SECONDS } from './rate.mjs';
 import { render } from './render.mjs';
-import { checkHlgDelivery } from './surface-check.mjs';
+import { checkMp4Delivery } from './surface-check.mjs';
 
 const rate = exactRate(30);
 const kind = {codec:'hevc',depth:10,transfer:'arib-std-b67',matrix:'bt2020nc',range:'tv',primaries:'bt2020'};
@@ -65,8 +65,21 @@ test('an explicit HDR request cannot silently take the SDR fallback', async () =
   }
 });
 
+test('a cancelled native part releases an outstanding title without waiting for Chromium', {timeout:2000}, async () => {
+  const stop = new AbortController();
+  const pictures = { get() {
+    queueMicrotask(() => stop.abort());
+    return new Promise(() => {});
+  } };
+  const plan = { pieces: [], frames: 1, pictures: [{state:1,runs:[[0,1]]}] };
+  await assert.rejects(main10Session(true)(plan,'unused',{size,scale:1,rate,format,pictures,signal:stop.signal}),
+    { name: 'AbortError' });
+});
+
 const required=process.env.OPENFILM_REQUIRE_CUDA_COMPOSITE==='1';
-const available=gradeDevice('h264_nvenc')==='cuda' && spawnSync('ffmpeg',['-hide_banner','-h','encoder=libx265'],{encoding:'utf8'}).stdout?.includes('yuv420p10le');
+// The program is on every Windows computer, an NVIDIA chip is not.
+const available=gradeDevice('h264_nvenc')==='cuda' && await nvencMain10()
+  && spawnSync('ffmpeg',['-hide_banner','-h','encoder=libx265'],{encoding:'utf8'}).stdout?.includes('yuv420p10le');
 test('two native 4K Main 10 sources retain HDR highlights and distinct halves through HEVC output',
   {skip:!required&&!available,timeout:60000},async t=>{
     const dir=mkdtempSync(join(tmpdir(),'openfilm-hlg-'));
@@ -79,13 +92,16 @@ test('two native 4K Main 10 sources retain HDR highlights and distinct halves th
     const pieces=[0,1].map(i=>({layer:{...layer,file,track:i,filter:i?'brightness(0.5)':'none',
       box:{x:1920*i,y:0,w:1920,h:2160}},first:0,frames:6,want:0}));
     let stream;
-    await main10Session(true)({pieces,frames:6,pictures:[]},out,{size,scale:1,rate,format,
+    const card=join(dir,'overlay.png');
+    ff(['-f','lavfi','-i','color=black@0:s=3840x2160,format=rgba','-frames:v','1',card]);
+    await main10Session(true)({pieces,frames:6,pictures:[{state:1,runs:[[2,4]]}]},out,{size,scale:1,rate,format,
+      pictures:new Map([[1,Promise.resolve(card)]]),
       signal:new AbortController().signal,acceptStream:h=>stream=h});
     assert.ok(stream);
     const mp4=join(dir,'mux.mp4');
     ff(['-i',out,'-c','copy','-tag:v','hvc1',mp4]);
-    await checkHlgDelivery(mp4,{size,rate,count:6});
-    await assert.rejects(checkHlgDelivery(mp4,{size,rate,count:5}),/Invalid HEVC/);
+    await checkMp4Delivery(mp4,{size,rate,count:6,hlg:true});
+    await assert.rejects(checkMp4Delivery(mp4,{size,rate,count:5,hlg:true}),/Invalid HEVC/);
     const raw=ff(['-i',out,'-vf','scale=2:2:flags=area','-pix_fmt','yuv420p10le','-f','rawvideo','-']);
     assert.equal(raw.length,6*12);
     for (let i=0;i<6;i++) {

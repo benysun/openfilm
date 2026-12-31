@@ -7,7 +7,7 @@
  */
 import React from 'react';
 import { Loader2, Trash2 } from 'lucide-react';
-import { cuePlain, timedText, type Vtt } from '@openfilm/film/page';
+import { carryLooks, cuePlain, timedText, type Vtt } from '@openfilm/film/page';
 import { useT } from 'openfilm/studio/react';
 import { cutOfWords, transcriptWords } from '../lib/transcript-cut';
 import { WORD_COLOR, WORD_EFFECTS, wordEffectOf, withWordColor, withWordEffect, type WordEffect } from '../lib/word-effects';
@@ -125,23 +125,24 @@ const DEMO_CSS = WORD_EFFECTS.map((e) => [
 ].join('\n')).join('\n');
 
 /** How the track's words come as they are said: the color they light with, a tile for each effect (for the whole track: its words have one way to come). */
-export function WordEffects({ vtt, onWrite }: { vtt: Vtt; onWrite: (next: Vtt, step?: string) => void }) {
+export function WordEffects({ vtt, onWrite }: { vtt: Vtt; onWrite: (next: (current: Vtt) => Vtt) => void }) {
   const t = useT();
-  const timed = vtt.cues.some((c) => /<\d+:\d{2}/.test(c.text));
   const { id, color } = wordEffectOf(vtt);
   const fx = WORD_EFFECTS.find((e) => e.id === id);
   const sample = t('plugin.cut.captionTrack.wordFxSample');
   const units = sample.match(CJK.test(sample) ? /./gu : /\S+\s*/g) ?? [sample];
-  const pick = (next: string) => {
-    if (next === 'none' || timed) { onWrite(withWordEffect(vtt, next, color)); return; }
-    onWrite(withWordEffect({ ...vtt, cues: vtt.cues.map((c) => ({ ...c, text: timedText(cuePlain(c.text), c.start, c.end) })) }, next, color));
-  };
+  const pick = (next: string) => onWrite((current) => {
+    const timed = current.cues.some((c) => /<\d+:\d{2}/.test(c.text));
+    if (next === 'none' || timed) return withWordEffect(current, next, color);
+    const cues = current.cues.map((c) => ({ ...c, text: timedText(cuePlain(c.text), c.start, c.end) }));
+    return withWordEffect({ ...current, cues: carryLooks(current.cues, cues) }, next, color);
+  });
   return (
     <div data-word-effects="" className={fieldStyles.group}>
       <style>{DEMO_CSS}</style>
         {fx?.color ? (
           <FieldRow label={t('plugin.cut.captionTrack.wordFxColor')}>
-            <ColorField label={t('plugin.cut.captionTrack.wordFxColor')} value={color} onCommit={(c) => onWrite(withWordColor(vtt, c))} />
+            <ColorField label={t('plugin.cut.captionTrack.wordFxColor')} value={color} onCommit={(c) => onWrite((current) => withWordColor(current, c))} />
           </FieldRow>
         ) : null}
         <div className={fieldStyles.gallery}>

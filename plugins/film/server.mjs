@@ -66,7 +66,7 @@ import {
   CoverFilmError, ExportError, FILM_PAGE, beginTemplateFilm, clearMainCover, FILM_PAGES, PageFactsError, PageFrameError, SavedError, bringClip, cancelPreviews, clipFiles, fitTaken, saveClip, saveGroup, captionRoutes, closePageFrames, nestedFilmSrc,
   compoundSound, createExports, currentRender, draftApps, exportCapabilities, exportedVideos, filmFirstFrame, filmPoster, filmShareable, filmStageOf, mixLoudness, mixedWaveform, pageClipLook, pageFacts,
   pageFrame, probe, projectSizes, putRender, renderClash, renderLength, sameAsListed, sharedFilmOf, startFilmEdit, startFilmShare, captionTrackRoutes, clearPreviews, coverFolder, coverFrame, coverLook, coverLooks, coverPeek, coverPicture,
-  discardCover, healCover, drawCover, drawCovers, ensurePreviews, knownLate, listCovers, mainCover, mainCoverPicture, madeCoverPictures, makeCover, pausePreviews, restoreCover,
+  discardCover, healCover, drawCover, drawCovers, ensurePreviews, knownLate, listCovers, mainCover, mainCoverPicture, madeCoverPictures, makeCover, pausePreviews, previewProgress, restoreCover,
   retryPreviews, setMainCover, sharpenCovers, transitionPageRoutes, warmCovers, warmFilmPoster, writeSubtitleStyle,
 } from './lib/film-server.mjs';
 import {
@@ -200,11 +200,11 @@ export async function poster(root, folder, width) {
  * A page's frame asked `clear` is drawn on nothing (WebP), to lie over another (Screening's strip), else on black.
  * @param {string} root
  * `look`: a clip's changes to draw a page with, when it is no clip of the film (a saved clip's picture).
- * @param {{ what: string | null, path: string, folder: string, folderOf: (root: string) => string, params: URLSearchParams,
+ * @param {{ what: string | null, signal?: AbortSignal, path: string, folder: string, folderOf: (root: string) => string, params: URLSearchParams,
  *   look?: { overrides: unknown[] | null, size: { w: number, h: number } | null } }} ask
  * @returns {Promise<{ json: unknown } | { picture: Buffer, changing: boolean } | null>}
  */
-export async function derive(root, { what, path: at, folder, folderOf, params, look: given }) {
+export async function derive(root, { what, signal, path: at, folder, folderOf, params, look: given }) {
   if (what === 'probe' && isPage(at)) return { json: await pageFacts(root, folder, at).catch(factsRefused) };
   if (what === 'wave' && nestedFilmSrc(at)) {
     const outerRoot = compoundOuter(root);
@@ -232,7 +232,7 @@ export async function derive(root, { what, path: at, folder, folderOf, params, l
     const stage = (what === 'frame' || at !== FILM_PAGE) && !look?.size ? await filmStageOf(root) : null;
     const size = look?.size ?? (stage && !(stage.w === 1920 && stage.h === 1080) ? stage : null);
     const picture = await pageFrame(root, folder, at, what === 'poster' ? -1 : Number(params.get('ms')), what === 'poster' ? 480 : Number(params.get('w')),
-      /** @type {object[] | null} */ (look?.overrides ?? null), size, what === 'poster' || params.get('clear') === '1', params.get('kept') === '1').catch(drawRefused);
+      /** @type {object[] | null} */ (look?.overrides ?? null), size, what === 'poster' || params.get('clear') === '1', params.get('kept') === '1', at === FILM_PAGE ? signal : undefined).catch(drawRefused);
     return { picture, changing: true };
   }
   return null;
@@ -607,6 +607,11 @@ export default (studio) => {
       }
       return queuing;
     },
+    'POST /projects/:project/exports/:id/seeking': async ({ params }) => {
+      const project = await studio.project(params.project);
+      exports.seeking(project.id, params.id);
+      return {};
+    },
     'DELETE /projects/:project/exports/:id': async ({ params }) => {
       const project = await studio.project(params.project);
       if (exports.list(project.id).some((j) => j.id === params.id)) exports.cancel(params.id);
@@ -849,7 +854,7 @@ export default (studio) => {
       /** @type {import('openfilm/plugin-server').PluginHandler} */ (async ({ req, params, url }) => {
         const at = await root(params.project);
         const body = req.method === 'GET' ? { ranges: knownLate(at), fps: url.searchParams.get('fps') } : await studio.readJson(req);
-        const { ranges, fps, action, playing: isPlaying } = /** @type {{ ranges?: unknown, fps?: unknown, action?: unknown, playing?: boolean }} */ (body);
+        const { ranges, fps, action, playing: isPlaying, pending } = /** @type {{ ranges?: unknown, fps?: unknown, action?: unknown, playing?: boolean, pending?: unknown }} */ (body);
         if (action === 'retry') { retryPreviews(at); return { retried: true }; }
         if (action === 'clear') { clearPreviews(at); return { late: [], ranges: [] }; }
         if (action === 'cancel') { cancelPreviews(at); return { late: [], ranges: [] }; }
@@ -857,6 +862,10 @@ export default (studio) => {
         const rate = Number(fps);
         const list = Array.isArray(ranges) ? ranges.filter((r) => Array.isArray(r) && r.length === 2 && r.every(Number.isFinite) && r[1] > r[0] && r[0] >= 0).slice(0, 1000) : [];
         if (!(rate > 0 && rate <= 240)) throw new studio.HttpError(400, 'fps: a frame rate');
+        if (req.method === 'POST' && !isPlaying && pending) {
+          const progress = previewProgress(at, pending);
+          if (progress) return { progress };
+        }
         const { proxies } = studio.prefs();
         if (req.method === 'POST' && isPlaying) pausePreviews(at, true);
         const result = list.length ? ensurePreviews(at, /** @type {[number, number][]} */ (list), rate, proxies.height, undefined, { schedule: req.method === 'POST' && !isPlaying }) : [];

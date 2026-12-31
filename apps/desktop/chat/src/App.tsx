@@ -8,11 +8,12 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { hasMessages, navigationSessions } from '../../src/session-navigation.mjs';
-import { ArrowDown, ArrowUp, ChevronLeft, FolderOpen, Loader2, Play, Square, SquareSlash, Undo2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronLeft, FolderOpen, Loader2, Play, Square, Undo2, X } from 'lucide-react';
 import { buildPromptDisplay, type Turn } from '@openfilm/shared';
 import { translate, useT } from '@/i18n';
 import { ChatBoundary } from '@/components/ChatBoundary';
 import type { ConversationWords, OwnSkill, ToolsTyped } from 'openfilm/studio-ui/lib/conversation-tools.ts';
+import { ToolsIcon } from 'openfilm/studio-ui/components/ToolsIcon.tsx';
 import { LibraryIcon } from 'openfilm/studio-ui/components/LibraryIcon.tsx';
 import { ConversationManager, ConversationTitle } from '@/components/ConversationSessionBar';
 import { ProjectConversation, TurnUndoContext, primeStoredTranscript } from '@/components/ProjectConversation';
@@ -35,6 +36,7 @@ import { continueConversationView } from 'openfilm/studio-ui/lib/workbench-start
 import { setChatStart, useChatStart } from 'openfilm/studio-ui/lib/side-page.ts';
 import { SKILLS_CHANGED } from 'openfilm/studio-ui/lib/project-sources.ts';
 import { CardButton } from '@/components/ComposerCard';
+import { AccessCard, AppControls } from '@/components/AppAccess';
 import { SpendAskCard } from '@/components/SpendAskCard';
 import { LocalAgentQuestionCard } from '@/components/TurnQuestionCard';
 import { Tooltip } from '@/components/Tooltip';
@@ -141,7 +143,8 @@ function ComposerHint({ text, compact }: { text: string; compact: string }) {
   }, [text]);
   return <>
     <span ref={line} className={short ? 'invisible absolute block w-full overflow-hidden' : 'block'}>{text}</span>
-    {short && <span className="text-[12px]">{compact}</span>}
+    {/* a block: smaller words in a line of larger ones make it a little higher than the line, and there was a scrollbar */}
+    {short && <span className="block truncate text-[12px]">{compact}</span>}
   </>;
 }
 
@@ -2070,7 +2073,7 @@ function ChatPane({ project, banners, selection, assetsOpen, assetsOverlay, star
           {given.ConversationTools && <given.ConversationTools typed={toolsTyped} own={toolsOwn} onOwn={pickSkill} control={toolWords} button={(props) => (
             <Tooltip label={t('project.tools')}>
               <button {...props} type="button" aria-label={t('project.tools')} data-composer-tools="" className="openfilm-composer-tool">
-                <SquareSlash size={16} aria-hidden />
+                <ToolsIcon />
               </button>
             </Tooltip>
           )} />}
@@ -2098,7 +2101,7 @@ function ChatPane({ project, banners, selection, assetsOpen, assetsOverlay, star
   return (
     <ChatProjectContext.Provider value={projectKey}>
       <PromptPillHoverContext.Provider value={pillHover.hover}>
-        <WaitingContext.Provider value={Boolean(localTurn?.state.question || spendAsk)}>
+        <WaitingContext.Provider value={Boolean(localTurn?.state.question || localTurn?.state.access || spendAsk)}>
           <StickToBottomContext.Provider value={thread}>
             <ConfirmDialog open={Boolean(videoAsk && videoAsk.id === asset?.id && videoLimit && canContinue)}
               title={t('composer.videoLimit')} initialFocus="cancel" confirmDisabled={!videoAsk?.ready || running.has(sessionId)}
@@ -2201,6 +2204,10 @@ function ChatPane({ project, banners, selection, assetsOpen, assetsOverlay, star
                   {/* what is said apart from the conversation, each a notice on the composer (NoticeCard): Studio's
                       own trouble, the asks waiting on the person, then this conversation's */}
                   {assetsOverlay ? null : banners}
+                  <AppControls sessionId={sessionId} />
+                  {asset && localTurn?.state.access ? (
+                    <AccessCard key={localTurn.state.access.requestId} turnId={asset.id} request={localTurn.state.access} />
+                  ) : null}
                   {spendAsk ? <SpendAskCard key={spendAsk.id} ask={spendAsk} /> : null}
                   {localTurn?.state.question ? (
                     <LocalAgentQuestionCard

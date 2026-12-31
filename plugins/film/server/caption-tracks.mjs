@@ -8,8 +8,9 @@
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { CLIPS_NOTE, SAID_NOTE, SPEECH_NOTE, SUBTITLE_LAYOUT_NOTE, subtitleLayout, subtitleLayoutNote, clipsNote, cueEscape, cuePlain, madeOfSpeech, readVtt, saidNote, speechClips, speechNote, timedText, untouchedSpeech, vttTime, writeVtt } from '../lib/captions.mjs';
+import { carryLooks } from '../lib/caption-keywords.mjs';
 import { followSpeech } from './caption-follow.mjs';
-import { writeAtomic } from 'openfilm/kernel/server/atomic';
+import { holding, readStore, writeAtomic } from 'openfilm/kernel/server/atomic';
 import { CONNECT_TRANSLATOR, filmCaptions, readSubtitleStyle } from './captions.mjs';
 import { isTextClipSrc } from './draft-texts.mjs';
 import { editProjectFilm, readProjectFilm } from './film.mjs';
@@ -24,9 +25,9 @@ import { studioWrote } from './person-edits.mjs';
 export const CAPTIONS_FOLDER = 'captions';
 
 /** The file of a caption track, inside the project: a WebVTT file (`.vtt`), never in Studio's own folder. */
-function captionFile(/** @type {string} */ root, /** @type {unknown} */ src) {
+function captionFile(/** @type {string} */ root, /** @type {unknown} */ src, { read = false } = {}) {
   if (typeof src !== 'string' || !/\.vtt$/i.test(src)) throw new HttpError(400, 'a caption track is a WebVTT file: captions/….vtt');
-  try { return inside(root, src); } catch (e) { throw e instanceof FileError ? new HttpError(400, e.message) : e; }
+  try { return inside(root, src, { read }); } catch (e) { throw e instanceof FileError ? new HttpError(e.status, e.message) : e; }
 }
 
 /**
@@ -63,7 +64,7 @@ function timedWords(line, words) {
 /**
  * The caption track routes under /api/projects/:id/ (`rest` is the part after it). Returns whether it answered.
  *   GET  caption-tracks/file?src=…   → { text } (404 when there is no such file)
- *   PUT  caption-tracks/file         { src, text } → { ok }: the file written whole
+ *   PUT  caption-tracks/file         { src, text, expected? } → { ok }: 409 if the file changed since expected
  *   POST caption-tracks/from-subtitles { name?, clips? } → { src, text }: what is said (by `clips` alone when given: the
  *                                    files they play, not their ids) as a new caption track's file (captions/<name>.vtt,
  *                                    a number added when taken)
@@ -79,18 +80,23 @@ function timedWords(line, words) {
  */
 export async function captionTrackRoutes(req, res, root, rest, url, { translate = async () => null } = {}) {
   if (rest === 'caption-tracks/file' && req.method === 'GET') {
-    const file = captionFile(root, url.searchParams.get('src'));
+    // As in playback and export, a linked track can be read only when its location was approved locally.
+    const file = captionFile(root, url.searchParams.get('src'), { read: true });
     const text = await readFile(file, 'utf8').catch(() => null);
     if (text == null) throw new HttpError(404, `${url.searchParams.get('src')} is not there`);
     json(res, 200, { text });
     return true;
   }
   if (rest === 'caption-tracks/file' && req.method === 'PUT') {
-    const { src, text } = /** @type {{ src?: unknown, text?: unknown }} */ (await readJson(req));
+    // Allow the previous version alongside the edited file for a conditional write.
+    const { src, text, expected } = /** @type {{ src?: unknown, text?: unknown, expected?: unknown }} */ (await readJson(req, 8 << 20));
     if (typeof text !== 'string') throw new HttpError(400, 'which text? { src, text }');
     const file = captionFile(root, src);
     await mkdir(dirname(file), { recursive: true });
-    await writeAtomic(file, text);
+    await holding(file, async () => {
+      if (expected !== undefined && await readStore(file) !== expected) throw new HttpError(409, 'The captions changed. Check the latest version and try again.');
+      await writeAtomic(file, text);
+    });
     json(res, 200, { ok: true });
     return true;
   }
@@ -278,7 +284,8 @@ export async function syncSpeechCaptions(root, { name, label }) {
        all (a cut took out a caption's words with its sound); else each caption, its words kept, goes with its speech */
     const words = (/** @type {import('../lib/captions.mjs').Vtt} */ v) => v.cues.map((c) => cuePlain(c.text)).join('\n');
     if (!untouchedSpeech(was) && words(was) !== words(said)) {
-      const followed = followSpeech(was, said);
+      const there = followSpeech(was, said);
+      const followed = there && { ...there, cues: carryLooks(was.cues, there.cues) };
       const next = followed ? writeVtt(followed) : null;
       if (!followed || !next || next === writeVtt(was)) return {};
       await writeAtomic(captionFile(root, speech.src), next);
@@ -302,10 +309,12 @@ export async function syncSpeechCaptions(root, { name, label }) {
       studioWrote(root, `file\0${speech.src}`, `OpenFilm's automatic captions wrote ${speech.src} again to match what is said in the film now.`);
       return { updated: speech.src };
     }
-    /* the same words at the same times: a caption moved clear of something in the picture stays where it was put */
+    /* the same words at the same times: a caption moved clear of something in the picture stays where it was put; the
+       keywords picked in them, and any look on some of a caption's words, stay on those words */
     const spoken = (/** @type {import('../lib/captions.mjs').VttCue} */ c) => JSON.stringify([c.start, c.end, c.text]);
-    if (was.cues.map(spoken).join() === said.cues.map(spoken).join()) return {};
-    const placed = placedCues(was.cues, said.cues);
+    const again = carryLooks(was.cues, said.cues);
+    if (was.cues.map(spoken).join() === again.map(spoken).join()) return {};
+    const placed = placedCues(was.cues, again);
     const styles = was.styles.map((b) => b.replace(/::cue\(#[^)]*\)\s*\{[^}]*\}\s*/g, '')).filter((b) => b.replace(/^STYLE\s*/, '').trim());
     const next = writeVtt({ ...was, notes: said.notes.filter((n) => !n.startsWith(SUBTITLE_LAYOUT_NOTE)), styles, cues: placed });
     if (next === writeVtt(was)) return {};

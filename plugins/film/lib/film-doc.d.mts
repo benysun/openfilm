@@ -206,6 +206,7 @@ export declare class MediaTrimError extends RangeError {}
 export declare function lastMediaSeek(from: number, end: number): number;
 /** `clock`: a speed curve on the clip's own time, `[second into it, second of the file, speed there]` (speed-curve.mjs) */
 export type FilmClipSpan = { from: number; to: number; speed: number; length: number; clock?: [number, number, number][]; lastSeek?: number }
+export declare function clipEnd(clip: FilmClip, length: number): number;
 export declare function clipSpan(clip: { src: string; time?: FilmTimeSpan; speed?: unknown; speedCurve?: [number, number][] }, native: number | undefined, where?: string): FilmClipSpan;
 /** How far into its span on the film a clip shows a second of its file. */
 export declare function filmSecondOf(span: Pick<FilmClipSpan, 'from' | 'to' | 'speed' | 'clock'>, sourceSec: number, reverse?: boolean): number;
@@ -217,6 +218,7 @@ export declare function speedAt(span: Pick<FilmClipSpan, 'speed' | 'length' | 'c
 export declare const LOOP_ATTR: 'data-openfilm-loop';
 export declare function sourceAt(span: FilmClipSpan, localSec: number, clip: { src: string; reverse?: true; attrs?: Record<string, string> }, native?: number): number;
 
+export declare function dissolveClocks(tracks: readonly { clips: readonly { id: string; src: string; attrs?: Record<string, string> }[] }[], keyframes?: Record<string, string>): Map<string, { length: number; offset: number; pageEnd: number; copies?: string[] }>;
 /** A clip's fades `[in, out]` in seconds, or null. */
 export declare function clipFade(clip: { overrides?: readonly unknown[] } | null | undefined): [number, number] | null;
 /** How much of a clip shows and is heard `local` seconds into its `length`, 0 to 1. */

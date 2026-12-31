@@ -45,10 +45,22 @@ test('a film has two sides: itself and the films put forward, whose it is and wh
     const said = Array.from({ length: 30 }, (_, i) => ({ id: `c${i}`, body: `Lovely ${i}`, createdAt: '2026-12-21T00:00:00Z', editedAt: null, removed: false, likes: 0, replies: [], author: { name: 'nora', displayName: 'Nora', avatar: null } }));
     await page.route('**/api/examples', (route) => route.fulfill({ json: { examples: listed } }));
     await page.route('**/api/community/featured', (route) => route.fulfill({ json: { featured: { shelves: [], makers: [], homeItems: { hero: ['example:nora/other-4'], films: ['example:mika/snow', 'example:nora/other-7'] } } } }));
+    // Both the initial account lookup and the full service list must agree with the signed-in profile.
+    const account = { source: 'file', accountId: '0123456789abcdef', account: 'nora@example.test', others: [] };
+    const signingIn = { provider: null, error: null, errorFor: null };
+    await page.route('**/api/providers/openfilm/account', route => route.fulfill({ json: { account, signingIn } }));
+    await page.route('**/api/providers', route => route.fulfill({ json: {
+      providers: [{ id: 'openfilm', name: 'OpenFilm', verbs: [], models: {}, ...account }], signingIn,
+    } }));
     await page.route('**/api/community/profile', (route) => route.fulfill({ json: { signedIn: true, profile: { name: 'nora', displayName: 'Nora', avatar: null } } }));
     const mika = { name: 'mika', displayName: 'Mika', avatar: null, bio: '', since: '2026-10-10', followers: 172, following: 20 };
     await page.route(/\/api\/community\/profiles\?/, (route) => route.fulfill({ json: { profiles: { mika } } }));
-    await page.route('**/api/community/follows/*', (route) => route.fulfill({ json: { signedIn: true, following: route.request().method() === 'PUT', followers: 173 } }));
+    let following = false;
+    await page.route('**/api/community/follows/*', (route) => {
+      if (route.request().method() === 'PUT') following = true;
+      if (route.request().method() === 'DELETE') following = false;
+      return route.fulfill({ json: { signedIn: true, following, followers: following ? 173 : 172 } });
+    });
     await page.route(/\/api\/community\/comments\?/, (route) => route.fulfill({ json: /snow/.test(decodeURIComponent(route.request().url())) ? { comments: said, count: 30 } : { comments: [], count: 0 } }));
     await page.route(/\/api\/community\/comment-likes\?/, (route) => route.fulfill({ json: { liked: route.request().method() === 'PUT', likes: route.request().method() === 'PUT' ? 1 : 0 } }));
     const movie = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=160x90:r=5:d=60', '-c:v', 'libvpx-vp9', '-f', 'webm', 'pipe:1']);
@@ -73,9 +85,9 @@ test('a film has two sides: itself and the films put forward, whose it is and wh
     assert.ok(player.right < right.left && player.width > right.width, JSON.stringify({ player, right }));
     near(right.top, whole.top, 'the side begins with the page'); near(right.bottom, whole.bottom, 'and ends with it'); near(right.right, whole.right, 'at its edge');
     near(who.top, whole.top + 24, 'whose it is, at its top');
+    near(who.left - player.right, 24, 'gap between the film and the right column');
     await side.locator('[data-film-followers="172"]').waitFor();
     await side.locator('[data-film-follow="off"]').waitFor();
-    await page.evaluate(() => window.dispatchEvent(new CustomEvent('openfilm:account', { detail: 'nora@example.test' })));
     await side.locator('[data-film-follow="off"]').click();
     await side.locator('[data-film-follow="on"]').waitFor();
     await side.locator('[data-film-followers="173"]').waitFor();
@@ -173,6 +185,11 @@ test('a film has two sides: itself and the films put forward, whose it is and wh
     assert.equal(await words_.inputValue(), 'Where was this?');
     await writing.getByRole('button', { name: 'Cancel' }).click();
     assert.doesNotMatch(await box.innerText(), /Where was this/);
+
+    /* The same gap when the window height limits the width of the film. */
+    await page.setViewportSize({ width: 2000, height: 760 });
+    near((await at(box)).left - (await at(shown.locator('[data-film-player]'))).right, 24, 'gap on a wide page');
+    await page.setViewportSize({ width: 1500, height: 900 });
 
     /* another of them: its page, with nobody's words yet */
     await tiles.nth(2).click();

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -8,6 +8,7 @@ import { filmHtml } from '../lib/film-doc.mjs';
 import { clipsNote, cueCss, cuePlain, madeOfSpeech, readVtt, speechClips, speechNote } from '../lib/captions.mjs';
 import { captionTrackRoutes, subtitleStyleVtt, subtitlesVtt } from './caption-tracks.mjs';
 import { FILM_SUBTITLE_DEFAULT, FILM_SUBTITLE_LOOKS } from './film-subtitle.mjs';
+import { addLinkedPlaces, changeMediaReferences } from 'openfilm/kernel/media-links';
 import { HttpError, json } from 'openfilm/kernel/server/http';
 import { noteFor, noteSaid } from './person-edits.mjs';
 import { settleProjectFilm } from './film.mjs';
@@ -102,6 +103,52 @@ test('the routes: a caption track\'s file read and written whole, inside the pro
   } finally { close(); }
 });
 
+test('the timeline reads approved linked WebVTT files without granting write access (#934)', async t => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'of-caption-linked-')));
+  const home = process.env.OPENFILM_HOME;
+  process.env.OPENFILM_HOME = join(dir, 'Home');
+  t.after(() => {
+    if (home === undefined) delete process.env.OPENFILM_HOME;
+    else process.env.OPENFILM_HOME = home;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const root = join(dir, 'Project'), external = join(dir, '字幕.vtt');
+  const src = 'assets/字幕.vtt', text = 'WEBVTT\n\n00:00:00.000 --> 00:00:03.700\n一碗面条\n';
+  mkdirSync(root);
+  writeFileSync(external, text);
+  changeMediaReferences(root, () => [{ name: src, to: external, directory: false, added: 1 }]);
+  const { base, close } = await serve(root);
+  t.after(close);
+  const endpoint = base + '/caption-tracks/file';
+  const read = (path = src) => fetch(endpoint + '?src=' + encodeURIComponent(path));
+  assert.equal((await read()).status, 404, 'a project cannot grant itself access');
+  addLinkedPlaces([external]);
+  assert.equal((await (await read()).json()).text, text);
+  for (const path of ['../字幕.vtt', '.openfilm/字幕.vtt', 'assets/字幕.html']) assert.equal((await read(path)).status, 400);
+  assert.equal((await fetch(endpoint, { method: 'PUT', body: JSON.stringify({ src, text: 'WEBVTT' }) })).status, 400);
+  assert.equal(readFileSync(external, 'utf8'), text);
+  assert.equal(existsSync(join(root, src)), false);
+  rmSync(external);
+  assert.equal((await read()).status, 404, 'the linked file went offline');
+});
+
+test('only one of two caption edits based on the same file wins, and a stale edit cannot undo it', async () => {
+  const src = 'captions.vtt', expected = 'WEBVTT\n\nc1\n00:00:00.000 --> 00:00:02.000\nOriginal\n';
+  const root = project([], { [src]: expected });
+  const { base, close } = await serve(root);
+  const put = (text) => fetch(`${base}/caption-tracks/file`, {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ src, text, expected }),
+  });
+  try {
+    const edits = ['Studio', 'Other window'].map(word => expected.replace('Original', word));
+    const answers = await Promise.all(edits.map(put));
+    const statuses = answers.map(res => res.status);
+    assert.deepEqual([...statuses].sort(), [200, 409]);
+    assert.equal((await put(expected)).status, 409);
+    assert.equal(readFileSync(join(root, src), 'utf8'), edits[statuses.indexOf(200)]);
+  } finally { close(); }
+});
+
 test('a new caption track\'s file: none, a WebVTT file as it is, an SRT file\'s cues as WebVTT; text with no cue is refused', async () => {
   const root = project([]);
   const { base, close } = await serve(root);
@@ -170,6 +217,32 @@ test('the captions of what is said: put on top once something is said, written a
     assert.deepEqual(got, {});
     assert.equal(existsSync(join(none, 'captions')), false);
   } finally { other.close(); }
+});
+
+test('keywords picked in the captions of what is said stay on their words when the film is cut, whoever wrote the words', async () => {
+  const root = project([{ clips: [{ id: 'vo', src: 'assets/vo.mp3' }] }], {
+    'assets/vo.mp3': 'x', 'assets/vo.vtt': 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nA big deal\n\n00:00:02.000 --> 00:00:04.000\nNothing much\n',
+  });
+  const { base, close } = await serve(root);
+  const sync = () => fetch(`${base}/caption-tracks/sync`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label: 'Captions' }) }).then((r) => r.json());
+  const path = join(root, 'captions', 'Captions.vtt');
+  const cues = () => readVtt(readFileSync(path, 'utf8')).cues.map((c) => [c.start, c.text]);
+  const edit = (from, to) => writeFileSync(path, readFileSync(path, 'utf8').replace(from, to));
+  const cut = (at) => writeFileSync(join(root, 'film.html'), readFileSync(join(root, 'film.html'), 'utf8').replace(/<audio id="vo"[^>]*>/, `<audio id="vo" src="assets/vo.mp3" at="${at}">`));
+  try {
+    await settleProjectFilm(root);
+    await sync();
+    edit('A big deal', 'A <c.em>big deal</c>');
+    assert.deepEqual(await sync(), {}, 'nothing said moved: nothing written');
+    cut(3);
+    assert.deepEqual(await sync(), { updated: 'captions/Captions.vtt' });
+    assert.deepEqual(cues(), [[3, 'A <c.em>big deal</c>'], [5, 'Nothing much']]);
+    /* a word corrected by the person: the captions followed, not written again */
+    edit('Nothing much', 'Nothing at all');
+    cut(4);
+    assert.deepEqual(await sync(), { updated: 'captions/Captions.vtt' });
+    assert.deepEqual(cues(), [[4, 'A <c.em>big deal</c>'], [6, 'Nothing at all']]);
+  } finally { close(); }
 });
 
 test('a voice-over cut into clips after a caption was corrected: each caption goes with its voice, the correction kept', async () => {

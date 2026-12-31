@@ -522,9 +522,10 @@ test("a turn an agent gave up on is said in the agent's own words, not left as a
 
 test("CodeBuddy finds its account's site itself; a key, which does not tell its site, is the China one's; the person's shell goes first", () => {
   assert.deepEqual(agentDefaults('codebuddy', { PATH: '/bin' }), { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' });
-  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_API_KEY: 'k' }), { CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' });
-  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_API_KEY: 'k', CODEBUDDY_INTERNET_ENVIRONMENT: 'external' }), {});
-  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_INTERNET_ENVIRONMENT: 'ioa' }), {});
+  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_API_KEY: 'k' }), { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1', CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' });
+  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_API_KEY: 'k', CODEBUDDY_INTERNET_ENVIRONMENT: 'external' }), { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' });
+  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_INTERNET_ENVIRONMENT: 'ioa' }), { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' }, 'its kept models are old ones');
+  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_DISABLE_PRODUCT_CACHE: '0' }), {});
   assert.deepEqual(agentDefaults('cursor', {}), {});
 });
 
@@ -730,11 +731,10 @@ test('Claude Code, silent while it thinks unseen, is waited on longer than the o
   assert.equal(stallLimit(AGENTS.deepseek), 5 * 60_000);
 });
 
-test('desktop chat warns at five minutes, can keep waiting once, and rereads the idle setting per turn (#888)', async (t) => {
+test('desktop chat reminds after 5 idle minutes and stops at 15 unless this wait was extended (#888)', async (t) => {
   const waits = [], requests = [], stops = [];
-  let limit = 15;
   t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 1_000_000 });
-  const session = new AgentSession({ agent: 'codex', cwd: '.', agentWaitMinutes: () => limit, onWait: wait => waits.push(wait) });
+  const session = new AgentSession({ agent: 'codex', cwd: '.', onWait: wait => waits.push(wait) });
   session.sessionId = 'test';
   session.conn = { agent: {
     request: () => {
@@ -764,23 +764,18 @@ test('desktop chat warns at five minutes, can keep waiting once, and rereads the
   assert.equal(await first, 'end_turn');
   assert.equal(waits.at(-1), null);
 
-  limit = 10;
   const second = ask();
-  minutes(5);
-  assert.equal(waits.at(-1).timeoutMs, 600_000);
-  assert.equal(session.keepWaiting(reminder.waitId), false);
-  minutes(5);
-  await assert.rejects(second, { code: 'agent-stalled', stall: { agentLabel: 'Codex', step: 'session/prompt', waitedMs: 600_000, timeoutMs: 600_000 } });
-  assert.deepEqual(stops, ['session/cancel']);
-
-  limit = 0;
-  const third = ask();
-  minutes(90);
-  assert.equal(waits.at(-1).timeoutMs, 0);
-  assert.equal(stops.length, 1);
-  finish();
-  assert.equal(await third, 'end_turn');
+  minutes(4);
   assert.equal(waits.at(-1), null);
+  minutes(1);
+  assert.equal(waits.at(-1).waitedMs, 300_000);
+  assert.equal(waits.at(-1).timeoutMs, 900_000);
+  assert.equal(session.keepWaiting(reminder.waitId), false);
+  minutes(9);
+  assert.deepEqual(stops, []);
+  minutes(1);
+  await assert.rejects(second, { code: 'agent-stalled', stall: { agentLabel: 'Codex', step: 'session/prompt', waitedMs: 900_000, timeoutMs: 900_000 } });
+  assert.deepEqual(stops, ['session/cancel']);
 });
 
 test('an ACP progress event clears the idle reminder and a later silent interval is timed independently', async t => {
@@ -1350,6 +1345,51 @@ test('MiniMax keeps Other on the same card and returns only the chosen field', (
   assert.deepEqual(questions.map((q) => [q.id, q.customId]), [['intro', 'intro__other']]);
   assert.deepEqual(formContent(questions, { intro: { text: '先听到雨声' } }), { intro__other: '先听到雨声' });
   assert.deepEqual(formContent(questions, { intro: { label: '从全景开始' } }), { intro: 'opt1' });
+});
+
+const antigravityVoice = {
+  q1: { type: 'string', title: 'Voice?', oneOf: [{ const: '1', title: 'Narration' }, { const: '2', title: 'Silent' }] },
+  q1_other: { type: 'string', title: 'Other', description: 'Optional free-form answer to: Voice?' },
+};
+
+test('Antigravity keeps the optional answer on the choice card and returns only the selected field', () => {
+  const questions = formQuestions({
+    mode: 'form', message: 'The agent has a question.',
+    requestedSchema: { type: 'object', properties: antigravityVoice },
+  }, 'antigravity');
+  assert.deepEqual(questions.map((q) => [q.id, q.question, q.customId]), [['q1', 'Voice?', 'q1_other']]);
+  assert.deepEqual(formContent(questions, { q1: { index: 0, label: 'Narration' } }), { q1: '1' });
+  assert.deepEqual(formContent(questions, { q1: { text: 'Two speakers' } }), { q1_other: 'Two speakers' });
+});
+
+test('Antigravity pairs only its own optional answer and keeps independent questions with the same title', () => {
+  const questions = formQuestions({ requestedSchema: { properties: {
+    ...antigravityVoice, q2: antigravityVoice.q1, q2_other: { type: 'string', title: 'Other', description: 'Who will record it?' },
+  } } }, 'antigravity');
+  assert.deepEqual(questions.map((q) => [q.id, q.customId]), [['q1', 'q1_other'], ['q2', null], ['q2_other', null]]);
+  assert.deepEqual(formContent(questions, { q1: { text: 'Duet' }, q2: { index: 1, label: 'Silent' }, q2_other: { text: 'Sam' } }),
+    { q1_other: 'Duet', q2: '2', q2_other: 'Sam' });
+});
+
+test('Antigravity keeps a required choice when the person also writes a note', () => {
+  const requestedSchema = { properties: antigravityVoice, required: ['q1'] };
+  const questions = formQuestions({ requestedSchema }, 'antigravity');
+  assert.deepEqual(questions.map((q) => [q.id, q.customId]), [['q1', null], ['q1_other', null]]);
+  assert.deepEqual(formContent(questions, { q1: { index: 0, label: 'Narration' }, q1_other: { text: 'Duet' } }),
+    { q1: '1', q1_other: 'Duet' });
+});
+
+test('Antigravity requires a usable choice and a matching optional free-text field', () => {
+  const { q1, q1_other } = antigravityVoice;
+  for (const requestedSchema of [
+    { properties: antigravityVoice, required: ['q1_other'] },
+    { properties: { q1: { ...q1, oneOf: [{ title: 'No value' }] }, q1_other } },
+    { properties: { q1, q1_other: { ...q1_other, enum: ['A', 'B'] } } },
+    { properties: { q1, q1_other: { ...q1_other, description: 'Optional free-form answer to: Music?' } } },
+  ]) {
+    assert.deepEqual(formQuestions({ requestedSchema }, 'antigravity').map((q) => q.id), ['q1', 'q1_other']);
+  }
+  assert.equal(formQuestions({ requestedSchema: { properties: antigravityVoice } }, 'codex').length, 2);
 });
 
 test('question replies identify a choice by position, even with duplicate or padded titles', () => {
